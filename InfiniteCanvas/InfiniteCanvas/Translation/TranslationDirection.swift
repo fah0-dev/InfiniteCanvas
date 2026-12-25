@@ -7,8 +7,9 @@ enum TranslationDirection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    // Latin names only: mixing scripts around an arrow flips the order and both titles look the same.
     var title: String {
-        self == .arabicToEnglish ? "عربي → English" : "English → عربي"
+        self == .arabicToEnglish ? "Arabic → English" : "English → Arabic"
     }
 
     var source: Locale.Language {

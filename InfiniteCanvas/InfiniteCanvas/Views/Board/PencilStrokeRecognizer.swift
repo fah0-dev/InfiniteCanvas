@@ -2,7 +2,7 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 /// Follows one Apple Pencil touch from the instant it lands, including the coalesced samples between
-/// frames. The highlighter uses it instead of PencilKit so the stroke is painted by the board renderer
+/// frames. The highlighter (and very wide pens) use it instead of PencilKit so the stroke is painted by the board renderer
 /// while it is being drawn and looks identical once the pencil lifts.
 final class PencilStrokeRecognizer: UIGestureRecognizer {
     private var tracked: UITouch?

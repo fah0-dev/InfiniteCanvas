@@ -7,8 +7,9 @@ import UIKit
 /// - `BoardSurfaceView` paints everything the engine holds.
 /// - `PKCanvasView` sits on top as the *live capture surface for the pen only*. With `.pencilOnly` it
 ///   gives palm rejection, pressure and tilt for Apple Pencil, and its strokes are converted into
-///   world-space `BoardElement`s as soon as they finish, then cleared. The highlighter does not use
-///   it: `PencilStrokeRecognizer` feeds the surface so live and finished marker ink look the same. The canvas itself never scrolls or zooms;
+///   world-space `BoardElement`s as soon as they finish, then cleared. The highlighter (and very wide
+///   pens) do not use it: `PencilStrokeRecognizer` feeds the surface, so live and finished ink look
+///   the same. The canvas itself never scrolls or zooms;
 ///   the engine's `Camera` is the single source of truth for pan/zoom.
 ///
 /// Gestures (all routed through the engine):
@@ -26,7 +27,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     private let pointerPan = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
     private let doubleTapGesture = UITapGestureRecognizer()
-    private let pencilHighlight = PencilStrokeRecognizer()
+    private let pencilStroke = PencilStrokeRecognizer()
 
     private enum Interaction {
         case idle
@@ -131,11 +132,11 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
         tapGesture.require(toFail: doubleTapGesture)
 
-        pencilHighlight.addTarget(self, action: #selector(handlePencilHighlight(_:)))
-        pencilHighlight.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        pencilHighlight.isEnabled = false
-        pencilHighlight.delegate = self
-        addGestureRecognizer(pencilHighlight)
+        pencilStroke.addTarget(self, action: #selector(handlePencilStroke(_:)))
+        pencilStroke.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pencilStroke.isEnabled = false
+        pencilStroke.delegate = self
+        addGestureRecognizer(pencilStroke)
     }
 
     /// Pushes engine state (tool, ink color/width, elements, camera) into the two layers.
@@ -149,12 +150,16 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
     private func syncInkCanvas() {
         let tool = engine.activeTool
-        inkCanvas.isUserInteractionEnabled = tool == .pen
-        if pencilHighlight.isEnabled != (tool == .highlighter) {
-            pencilHighlight.isEnabled = tool == .highlighter
-        }
-        guard tool == .pen else { return }
         let width = max(engine.penWidth * engine.camera.zoom, 1)
+        // PencilKit caps how wide its pen gets. Wider strokes are drawn by the surface like the
+        // highlighter, so they do not change width when the pencil lifts.
+        let usesPencilKit = tool == .pen && width <= PKInkingTool.InkType.pen.validWidthRange.upperBound
+        let usesSurface = tool.isInkTool && !usesPencilKit
+        inkCanvas.isUserInteractionEnabled = usesPencilKit
+        if pencilStroke.isEnabled != usesSurface {
+            pencilStroke.isEnabled = usesSurface
+        }
+        guard usesPencilKit else { return }
         let color = engine.penColor.adapted(forDarkMode: isDark).uiColor
         inkCanvas.tool = PKInkingTool(.pen, color: color, width: width)
     }
@@ -169,7 +174,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             // Broad finger contacts are palms resting on the glass.
             if touch.type == .direct && touch.majorRadius > 42 { return false }
             if engine.activeTool.isInkTool && touch.type == .pencil {
-                // PencilKit draws the pen and `pencilHighlight` the highlighter.
+                // PencilKit or `pencilStroke` handles it.
                 return false
             }
             return true
@@ -263,15 +268,15 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         engine.beginEditingText(hit.id)
     }
 
-    // MARK: Pencil highlighter
+    // MARK: Pencil strokes drawn by the surface
 
-    @objc private func handlePencilHighlight(_ gesture: PencilStrokeRecognizer) {
+    @objc private func handlePencilStroke(_ gesture: PencilStrokeRecognizer) {
         let points = gesture.takePoints().map { engine.camera.worldPoint(for: $0) }
         switch gesture.state {
         case .began:
             guard let first = points.first else { return }
             if engine.editingTextID != nil { engine.commitTextEditing() }
-            surface.beginLiveStroke(LiveStroke(points: [first], style: engine.styleForNewElement(tool: .highlighter)))
+            surface.beginLiveStroke(LiveStroke(points: [first], style: engine.styleForNewElement(tool: engine.activeTool)))
             surface.extendLiveStroke(with: Array(points.dropFirst()))
         case .changed:
             surface.extendLiveStroke(with: points)
