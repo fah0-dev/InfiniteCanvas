@@ -9,6 +9,7 @@ struct BoardTopBar: View {
     let onExportPDF: () -> Void
     let onSelectAll: () -> Void
     let onZoomToFit: () -> Void
+    let onTranslate: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -54,6 +55,8 @@ struct BoardTopBar: View {
                     isActive: engine.gridEnabled,
                     action: { engine.toggleGrid() }
                 )
+
+                barButton("character.bubble", label: "Translate", action: onTranslate)
 
                 Menu {
                     Button { onExportPNG() } label: { Label("PNG Image", systemImage: "photo") }

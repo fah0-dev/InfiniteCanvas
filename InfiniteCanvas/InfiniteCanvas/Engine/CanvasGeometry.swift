@@ -278,6 +278,45 @@ enum CanvasGeometry {
         return updated
     }
 
+    /// Uniformly scales an element around a world-space anchor: geometry, stroke width and font size.
+    /// With `keepsPenWidth`, pen and shape outlines keep their thickness; highlighters always scale
+    /// so they keep covering the ink underneath them.
+    static func scaled(
+        _ element: BoardElement,
+        by factor: CGFloat,
+        around anchor: CGPoint,
+        keepsPenWidth: Bool = false
+    ) -> BoardElement {
+        guard factor.isFinite, factor > 0 else { return element }
+        var updated = element
+        let center = CGPoint(
+            x: anchor.x + (element.center.x - anchor.x) * factor,
+            y: anchor.y + (element.center.y - anchor.y) * factor
+        )
+        var size = CGSize(width: element.frame.width * factor, height: element.frame.height * factor)
+        if element.kind == .text {
+            updated.style.fontSize = max(element.style.fontSize * factor, 1)
+            size = TextLayout.size(of: element.text, fontSize: updated.style.fontSize)
+        } else if !keepsPenWidth || element.style.isHighlighter {
+            // Shrinking never makes a line thinner than a hairline that is still readable.
+            let floor = min(element.style.strokeWidth, 1.2)
+            updated.style.strokeWidth = max(element.style.strokeWidth * factor, floor)
+        }
+        updated.frame = CGRect(
+            x: center.x - size.width / 2,
+            y: center.y - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+        updated.points = element.points.map {
+            InkPoint(x: $0.x * factor, y: $0.y * factor, pressure: $0.pressure)
+        }
+        if let zoom = element.naturalZoom {
+            updated.naturalZoom = zoom / factor
+        }
+        return updated
+    }
+
     // MARK: Snapping and creation
 
     static func snapped(_ point: CGPoint) -> CGPoint {

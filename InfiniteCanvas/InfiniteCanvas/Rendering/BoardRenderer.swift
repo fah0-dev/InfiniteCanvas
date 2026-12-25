@@ -4,6 +4,8 @@ import UIKit
 
 struct RenderOptions {
     var isDark: Bool = false
+    /// World-space area being painted; elements completely outside it are skipped.
+    var visibleRect: CGRect?
 }
 
 /// Draws board elements with Core Graphics. The same routines paint the live canvas, thumbnails,
@@ -12,19 +14,108 @@ enum BoardRenderer {
     // MARK: Scene drawing
 
     static func draw(elements: [BoardElement], in context: CGContext, options: RenderOptions) {
-        for element in elements {
-            draw(element: element, in: context, options: options)
+        var index = 0
+        while index < elements.count {
+            let element = elements[index]
+            index += 1
+            guard element.isHighlighterStroke else {
+                if isVisible(element, options: options) {
+                    draw(element: element, in: context, options: options)
+                }
+                continue
+            }
+            // Neighbouring passes of the same marker are painted together (see `drawHighlighter`).
+            var passes = [element]
+            while index < elements.count, elements[index].isHighlighterStroke,
+                  elements[index].style.stroke == element.style.stroke,
+                  elements[index].style.opacity == element.style.opacity {
+                passes.append(elements[index])
+                index += 1
+            }
+            drawHighlighter(passes.filter { isVisible($0, options: options) }, in: context, options: options)
         }
     }
 
-    static func draw(element: BoardElement, in context: CGContext, options: RenderOptions) {
-        context.saveGState()
+    /// Room for everything an element paints outside its frame: half its stroke and arrow heads.
+    private static func paintedBounds(of element: BoardElement) -> CGRect {
+        let margin = element.style.strokeWidth * 3 + 16
+        return CanvasGeometry.boundingBox(of: element).insetBy(dx: -margin, dy: -margin)
+    }
+
+    private static func isVisible(_ element: BoardElement, options: RenderOptions) -> Bool {
+        guard let visible = options.visibleRect else { return true }
+        return paintedBounds(of: element).intersects(visible)
+    }
+
+    private static func applyTransform(of element: BoardElement, to context: CGContext) {
         context.translateBy(x: element.frame.midX, y: element.frame.midY)
         if element.rotation != 0 {
             context.rotate(by: element.rotation)
         }
         context.translateBy(x: -element.frame.width / 2, y: -element.frame.height / 2)
+    }
+
+    /// Paints passes of one marker as a single sheet of translucent ink: they are drawn opaque into a
+    /// layer and only the finished layer is blended, so going over the same spot again never builds up.
+    private static func drawHighlighter(_ passes: [BoardElement], in context: CGContext, options: RenderOptions) {
+        guard let first = passes.first else { return }
+        let area = passes.dropFirst().reduce(paintedBounds(of: first)) { $0.union(paintedBounds(of: $1)) }
+        let color = resolved(first.style.stroke, isDark: options.isDark).cgColor
+
+        context.saveGState()
+        // Marker ink multiplies into light paper and glows softly over dark paper.
+        context.setBlendMode(options.isDark ? .screen : .multiply)
+        context.setAlpha(CGFloat(first.style.opacity) * (options.isDark ? 0.35 : 0.55))
+        context.beginTransparencyLayer(in: area, auxiliaryInfo: nil)
+        for pass in passes {
+            context.saveGState()
+            applyTransform(of: pass, to: context)
+            let width = pass.style.strokeWidth
+            if pass.points.count == 1 {
+                let point = pass.points[0]
+                context.setFillColor(color)
+                context.fillEllipse(in: CGRect(x: point.x - width / 2, y: point.y - width / 2, width: width, height: width))
+            } else if pass.points.count > 1 {
+                context.setStrokeColor(color)
+                context.setLineWidth(width)
+                // Flat ends, like a real marker tip.
+                context.setLineCap(.butt)
+                context.setLineJoin(.round)
+                context.addPath(markerPath(pass.points))
+                context.strokePath()
+            }
+            context.restoreGState()
+        }
+        context.endTransparencyLayer()
+        context.restoreGState()
+    }
+
+    private static func markerPath(_ points: [InkPoint]) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: points[0].point)
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            let middle = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
+            path.addQuadCurve(to: middle, control: previous.point)
+        }
+        path.addLine(to: points[points.count - 1].point)
+        return path
+    }
+
+    static func draw(element: BoardElement, in context: CGContext, options: RenderOptions) {
+        if element.isHighlighterStroke {
+            drawHighlighter([element], in: context, options: options)
+            return
+        }
+        context.saveGState()
         context.setAlpha(CGFloat(element.style.opacity))
+        // Blend translucent elements as a whole so their overlapping pieces do not show.
+        let needsLayer = element.style.opacity < 1
+        if needsLayer {
+            context.beginTransparencyLayer(in: paintedBounds(of: element), auxiliaryInfo: nil)
+        }
+        applyTransform(of: element, to: context)
 
         switch element.kind {
         case .stroke:
@@ -38,12 +129,18 @@ enum BoardRenderer {
         case .image:
             drawImage(element, in: context)
         }
+        if needsLayer {
+            context.endTransparencyLayer()
+        }
         context.restoreGState()
     }
 
     private static func resolved(_ color: RGBAColor, isDark: Bool) -> UIColor {
         color.adapted(forDarkMode: isDark).uiColor
     }
+
+    /// Width steps per unit of pressure; fine enough that the changes read as a smooth taper.
+    private static let pressureLevels: CGFloat = 16
 
     private static func drawStroke(_ element: BoardElement, in context: CGContext, options: RenderOptions) {
         let points = element.points
@@ -62,26 +159,6 @@ enum BoardRenderer {
             return
         }
 
-        if element.style.isHighlighter {
-            let path = CGMutablePath()
-            path.move(to: points[0].point)
-            for point in points.dropFirst() {
-                path.addLine(to: point.point)
-            }
-            context.saveGState()
-            // Marker ink multiplies into light paper and glows over dark paper.
-            context.setBlendMode(options.isDark ? .screen : .multiply)
-            context.setAlpha(CGFloat(element.style.opacity) * 0.55)
-            context.setStrokeColor(color.cgColor)
-            context.setLineWidth(element.style.strokeWidth)
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
-            context.addPath(path)
-            context.strokePath()
-            context.restoreGState()
-            return
-        }
-
         context.setStrokeColor(color.cgColor)
         context.setLineCap(.round)
         context.setLineJoin(.round)
@@ -91,14 +168,14 @@ enum BoardRenderer {
             let a = points[index - 1]
             let b = points[index]
             let pressure = (a.pressure + b.pressure) / 2
-            let level = max(Int((pressure * 4).rounded()), 1)
+            let level = max(Int((pressure * pressureLevels).rounded()), 1)
             let path = paths[level] ?? CGMutablePath()
             path.move(to: a.point)
             path.addLine(to: b.point)
             paths[level] = path
         }
         for (level, path) in paths {
-            context.setLineWidth(max(element.style.strokeWidth * CGFloat(level) / 4, 0.4))
+            context.setLineWidth(max(element.style.strokeWidth * CGFloat(level) / pressureLevels, 0.4))
             context.addPath(path)
             context.strokePath()
         }
@@ -180,7 +257,7 @@ enum BoardRenderer {
     private static func drawText(_ element: BoardElement, in context: CGContext, options: RenderOptions) {
         guard !element.text.isEmpty else { return }
         let color = resolved(element.style.stroke, isDark: options.isDark)
-        let attributes = TextLayout.attributes(fontSize: element.style.fontSize, color: color)
+        let attributes = TextLayout.attributes(for: element.text, fontSize: element.style.fontSize, color: color)
         let string = NSAttributedString(string: element.text, attributes: attributes)
         UIGraphicsPushContext(context)
         string.draw(

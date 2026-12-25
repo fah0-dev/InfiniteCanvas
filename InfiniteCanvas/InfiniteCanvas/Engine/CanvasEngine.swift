@@ -29,6 +29,8 @@ final class CanvasEngine {
     var textColor: RGBAColor = Palette.ink
     var fontSize: CGFloat = 28
     var fingerDraws = false
+    /// Smooths pen strokes as they are written (Arabic, English or anything else).
+    var enhancesHandwriting = false
 
     // MARK: Transient UI state
 
@@ -309,7 +311,17 @@ final class CanvasEngine {
             elements.append(element)
             selection = [element.id]
         }
+        recordColorUse(of: element)
         activeTool = .selection
+    }
+
+    /// Remembers how often a color is really drawn with, for the "Most used" swatches.
+    private func recordColorUse(of element: BoardElement) {
+        guard element.kind != .image else { return }
+        ColorUsageStore.shared.record(
+            element.style.stroke,
+            slot: element.style.isHighlighter ? .highlighter : .ink
+        )
     }
 
     func addShape(tool: BoardTool, at point: CGPoint) {
@@ -335,9 +347,15 @@ final class CanvasEngine {
 
     /// Commits an already-built stroke element (used by the PencilKit capture pipeline).
     func addStrokeElement(_ element: BoardElement) {
+        var element = element
+        element.naturalZoom = camera.zoom
+        if enhancesHandwriting, element.isPenStroke {
+            element = HandwritingEnhancer.smoothed(element, unit: 1 / camera.zoom)
+        }
         perform {
             elements.append(element)
         }
+        recordColorUse(of: element)
     }
 
     // MARK: Text
@@ -388,6 +406,40 @@ final class CanvasEngine {
         guard editingTextID != nil else { return }
         editingTextID = nil
         cancelGestureEdit()
+    }
+
+    /// Puts typed text on the board next to (or in place of) existing elements, e.g. a translation.
+    func insertText(_ text: String, sourceIDs: Set<UUID>, replacing: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let sources = elements.filter { sourceIDs.contains($0.id) }
+
+        var style = ElementStyle.text(color: textColor, fontSize: fontSize)
+        if let text = sources.first(where: { $0.kind == .text }) {
+            style = text.style
+        } else if !sources.isEmpty {
+            style.fontSize = fontSize * sizeScale(of: sources)
+            if let ink = sources.first(where: \.isPenStroke) { style.stroke = ink.style.stroke }
+        }
+
+        let size = TextLayout.size(of: trimmed, fontSize: style.fontSize)
+        let origin: CGPoint
+        if let box = CanvasGeometry.boundingBox(of: sources) {
+            // Right-to-left text lines up with the right edge of what it came from.
+            let x = TextLayout.isRightToLeft(trimmed) ? box.maxX - size.width : box.minX
+            origin = CGPoint(x: x, y: replacing ? box.minY : box.maxY + style.fontSize * 0.5)
+        } else {
+            let center = defaultInsertionCenter()
+            origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+        }
+
+        let element = BoardElement(kind: .text, frame: CGRect(origin: origin, size: size), style: style, text: trimmed)
+        perform {
+            if replacing { elements.removeAll { sourceIDs.contains($0.id) } }
+            elements.append(element)
+            selection = [element.id]
+        }
+        activeTool = .selection
     }
 
     // MARK: Images
@@ -549,6 +601,62 @@ final class CanvasEngine {
                 elements.swapAt(index, index - 1)
             }
         }
+    }
+
+    // MARK: Size of the selection
+
+    /// Font size and handwriting height that count as "100%" when the board is not zoomed.
+    static let naturalFontSize: CGFloat = 28
+    private static let naturalWritingHeight: CGFloat = 34
+    static let sizeScaleRange: ClosedRange<CGFloat> = 0.1...10
+
+    /// How big elements are compared with content made at 100% zoom: writing done while the board
+    /// was at 10% has a scale of 10, writing done at 800% has a scale of 0.125.
+    func sizeScale(of items: [BoardElement]) -> CGFloat {
+        let known: [CGFloat] = items.compactMap { item in
+            if item.kind == .text { return item.style.fontSize / Self.naturalFontSize }
+            guard let zoom = item.naturalZoom, zoom > 0 else { return nil }
+            return 1 / zoom
+        }.sorted()
+        if !known.isEmpty { return known[known.count / 2] }
+
+        // Boards saved before the zoom was recorded: judge by the height of the taller letters, and
+        // only call it mis-sized when it is clearly off.
+        let heights = items.filter(\.isPenStroke).map(\.frame.height).sorted()
+        guard !heights.isEmpty else { return 1 }
+        let estimate = heights[min(heights.count * 3 / 4, heights.count - 1)] / Self.naturalWritingHeight
+        return (0.5...2).contains(estimate) || estimate <= 0.03 ? 1 : estimate
+    }
+
+    var selectionSizeScale: CGFloat { sizeScale(of: selectedElements) }
+
+    /// Rescales `snapshot` (the elements as they were when a slider drag began) to an absolute scale.
+    func resize(_ snapshot: [BoardElement], toScale target: CGFloat, keepsPenWidth: Bool = false) {
+        guard let box = CanvasGeometry.boundingBox(of: snapshot) else { return }
+        let current = sizeScale(of: snapshot)
+        guard current > 0 else { return }
+        let anchor = CGPoint(x: box.midX, y: box.midY)
+        replaceElements(snapshot.map { item in
+            var item = item
+            if item.naturalZoom == nil { item.naturalZoom = 1 / current }
+            return CanvasGeometry.scaled(item, by: target / current, around: anchor, keepsPenWidth: keepsPenWidth)
+        })
+    }
+
+    /// One tap: makes the selection look as if it had been written at 100% zoom.
+    func autoSizeSelection() {
+        let snapshot = selectedElements
+        guard !snapshot.isEmpty, abs(sizeScale(of: snapshot) - 1) > 0.01 else { return }
+        perform { resize(snapshot, toScale: 1, keepsPenWidth: true) }
+    }
+
+    // MARK: Handwriting
+
+    /// Smooths the selected handwriting and straightens a slanted line of it.
+    func enhanceSelectedHandwriting() {
+        let ink = selectedElements.filter { $0.kind == .stroke }
+        guard !ink.isEmpty else { return }
+        perform { replaceElements(HandwritingEnhancer.enhancedLine(ink)) }
     }
 
     // MARK: Style of the selection

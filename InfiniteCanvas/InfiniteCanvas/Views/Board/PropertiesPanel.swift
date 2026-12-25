@@ -2,7 +2,10 @@ import SwiftUI
 
 struct PropertiesPanel: View {
     let engine: CanvasEngine
+    let onTranslate: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    /// The selection as it was when a size drag began, and the scale the slider is at.
+    @State private var sizeDrag: (snapshot: [BoardElement], scale: CGFloat)?
 
     private var isDark: Bool { colorScheme == .dark }
     private var selected: [BoardElement] { engine.selectedElements }
@@ -10,7 +13,6 @@ struct PropertiesPanel: View {
     private var currentStyle: ElementStyle? { engine.primarySelectedStyle }
     private var currentStrokeColor: RGBAColor? { currentStyle?.stroke }
     private var currentFill: RGBAColor? { currentStyle?.fill ?? nil }
-    private var currentStrokeWidth: CGFloat? { currentStyle?.strokeWidth }
     private var currentOpacity: Double { currentStyle?.opacity ?? 1 }
     private var currentFontSize: CGFloat? { currentStyle?.fontSize }
 
@@ -27,23 +29,34 @@ struct PropertiesPanel: View {
         !strokableElements.isEmpty && strokableElements.allSatisfy { $0.style.isHighlighter }
     }
 
-    private var widthOptions: [CGFloat] {
-        usesHighlighterWidths ? Palette.highlighterWidths : Palette.shapeStrokeWidths
+    private var widthRange: ClosedRange<CGFloat> {
+        usesHighlighterWidths ? Palette.highlighterWidthRange : Palette.penWidthRange
+    }
+
+    private var hasInk: Bool { selected.contains { $0.isPenStroke } }
+
+    /// Groups everything a slider changes during one drag into a single undo step.
+    private func trackDrag(_ dragging: Bool) {
+        if dragging {
+            engine.beginGestureEdit()
+        } else {
+            engine.commitGestureEdit()
+        }
     }
 
     var body: some View {
         FloatingPanel(title: selected.count == 1 ? "Selection" : "\(selected.count) selected") {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel("Stroke")
-                    HStack(spacing: 6) {
-                        ForEach(Array(Palette.strokeColors.enumerated()), id: \.offset) { _, color in
-                            strokeSwatch(color: color, isSelected: currentStrokeColor == color) {
-                                engine.updateSelectionStyle { $0.stroke = color }
-                            }
-                        }
-                    }
-                }
+                sizeSection
+
+                ColorSection(
+                    title: "Stroke",
+                    slot: usesHighlighterWidths ? .highlighter : .ink,
+                    selected: currentStrokeColor ?? Palette.ink,
+                    onPick: { color in engine.updateSelectionStyle { $0.stroke = color } },
+                    onDrag: { color in engine.updateSelectionStyleLive { $0.stroke = color } },
+                    onDragging: trackDrag
+                )
 
                 if hasShape {
                     VStack(alignment: .leading, spacing: 8) {
@@ -59,20 +72,15 @@ struct PropertiesPanel: View {
                 }
 
                 if hasStrokable {
-                    VStack(alignment: .leading, spacing: 8) {
-                        sectionLabel("Stroke width")
-                        HStack(spacing: 8) {
-                            ForEach(Array(widthOptions.enumerated()), id: \.offset) { index, width in
-                                widthButton(
-                                    width: width,
-                                    index: index,
-                                    isSelected: currentStrokeWidth == width
-                                ) {
-                                    engine.updateSelectionStyle { $0.strokeWidth = width }
-                                }
-                            }
-                        }
-                    }
+                    ThicknessSection(
+                        title: "Stroke width",
+                        width: strokableElements.first?.style.strokeWidth ?? 1,
+                        range: widthRange,
+                        onChange: { width in
+                            engine.updateSelectionStyleLive { $0.strokeWidth = width }
+                        },
+                        onDragging: trackDrag
+                    )
                 }
 
                 if hasText {
@@ -99,13 +107,7 @@ struct PropertiesPanel: View {
                                 }
                             ),
                             in: 0.1...1,
-                            onEditingChanged: { editing in
-                                if editing {
-                                    engine.beginGestureEdit()
-                                } else {
-                                    engine.commitGestureEdit()
-                                }
-                            }
+                            onEditingChanged: trackDrag
                         )
                         .tint(.accent)
 
@@ -119,6 +121,14 @@ struct PropertiesPanel: View {
                 Divider().overlay(Color.panelBorder)
 
                 VStack(spacing: 8) {
+                    if hasInk || hasText {
+                        HStack(spacing: 8) {
+                            if hasInk {
+                                actionButton("Enhance", "wand.and.stars") { engine.enhanceSelectedHandwriting() }
+                            }
+                            actionButton("Translate", "character.bubble", action: onTranslate)
+                        }
+                    }
                     HStack(spacing: 8) {
                         actionButton("Duplicate", "plus.square.on.square") { engine.duplicateSelection() }
                         actionButton("Delete", "trash", destructive: true) { engine.deleteSelection() }
@@ -154,28 +164,64 @@ struct PropertiesPanel: View {
         }
     }
 
+    // MARK: Size
+
+    /// 100% is the size of something made on an unzoomed board, so writing done while zoomed far in or
+    /// out shows up as 13% or 1000% and "Auto" brings it back in one tap.
+    private var sizeSection: some View {
+        let range = CanvasEngine.sizeScaleRange
+        let scale = sizeDrag?.scale ?? engine.selectionSizeScale
+        let shown = min(max(scale, range.lowerBound), range.upperBound)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionLabel("Size")
+                Spacer()
+                Text("\(Int((scale * 100).rounded()))%")
+                    .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityIdentifier("sizeValue")
+            }
+            HStack(spacing: 10) {
+                // Logarithmic, so halving and doubling are the same distance from the middle.
+                Slider(
+                    value: Binding(
+                        get: { log10(shown) },
+                        set: { value in
+                            guard let drag = sizeDrag else { return }
+                            let target = pow(10, value)
+                            sizeDrag?.scale = target
+                            engine.resize(drag.snapshot, toScale: target)
+                        }
+                    ),
+                    in: log10(range.lowerBound)...log10(range.upperBound),
+                    onEditingChanged: { editing in
+                        sizeDrag = editing ? (engine.selectedElements, scale) : nil
+                        trackDrag(editing)
+                    }
+                )
+                .tint(.accent)
+                .accessibilityLabel("Size")
+
+                Button {
+                    engine.autoSizeSelection()
+                } label: {
+                    Text("Auto")
+                        .font(Theme.uiFont(12, weight: .bold))
+                        .foregroundStyle(Color.accent)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background(Color.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Auto size")
+            }
+        }
+    }
+
     // MARK: Controls
 
     private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(Theme.uiFont(11, weight: .bold))
-            .tracking(0.9)
-            .foregroundStyle(Color.textSecondary)
-    }
-
-    private func strokeSwatch(color: RGBAColor, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(color.adapted(forDarkMode: isDark).color)
-                .frame(width: 26, height: 26)
-                .overlay(Circle().stroke(Color.black.opacity(0.12), lineWidth: 1))
-                .padding(3)
-                .overlay(Circle().stroke(isSelected ? Color.accent : Color.clear, lineWidth: 2))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stroke color")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        PanelLabel(text)
     }
 
     private func fillSwatch(color: RGBAColor?, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -200,23 +246,6 @@ struct PropertiesPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(color == nil ? "No fill" : "Fill color")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func widthButton(width: CGFloat, index: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        let sampleHeight: CGFloat = usesHighlighterWidths ? 5 + CGFloat(index) * 3.5 : 2.5 + CGFloat(index) * 3.5
-        return Button(action: action) {
-            Capsule()
-                .fill(isSelected ? Color.accent : Color.textPrimary.opacity(0.75))
-                .frame(width: 26, height: sampleHeight)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .background(
-                    isSelected ? Color.accentSoft : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stroke width \(index + 1)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -251,7 +280,7 @@ struct PropertiesPanel: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 34)
                 .background(
-                    Color(uiColor: Theme.dynamic(0xF3F2EE, 0x2A2A30)),
+                    Color.controlFill,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
                 .opacity(disabled ? 0.4 : 1)
@@ -267,7 +296,7 @@ struct PropertiesPanel: View {
                 .foregroundStyle(Color.textPrimary)
                 .frame(maxWidth: .infinity, minHeight: 32)
                 .background(
-                    Color(uiColor: Theme.dynamic(0xF3F2EE, 0x2A2A30)),
+                    Color.controlFill,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
         }

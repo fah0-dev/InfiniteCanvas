@@ -1,8 +1,14 @@
 import UIKit
 
+/// The highlighter or finger stroke being drawn right now, in world coordinates.
 struct LiveStroke {
     var points: [CGPoint]
     var style: ElementStyle
+
+    /// The element this stroke becomes when it ends; the surface paints exactly this while drawing.
+    var element: BoardElement? {
+        CanvasGeometry.strokeElement(worldPoints: points.map { (point: $0, pressure: 1) }, style: style)
+    }
 }
 
 /// Paints the whole board with Core Graphics: paper, optional dot grid, every element through the
@@ -17,8 +23,43 @@ final class BoardSurfaceView: UIView {
         didSet { setNeedsDisplay() }
     }
 
-    var liveStroke: LiveStroke? {
-        didSet { setNeedsDisplay() }
+    private(set) var liveStroke: LiveStroke?
+
+    func beginLiveStroke(_ stroke: LiveStroke) {
+        liveStroke = stroke
+        setNeedsDisplay()
+    }
+
+    /// Extends the live stroke and repaints only the part that changed, which keeps drawing fluid on
+    /// boards with a lot of content.
+    func extendLiveStroke(with points: [CGPoint]) {
+        guard var stroke = liveStroke, let engine else { return }
+        let minimumStep = 0.7 / engine.camera.zoom
+        var added = 0
+        for point in points {
+            if let last = stroke.points.last, hypot(point.x - last.x, point.y - last.y) < minimumStep { continue }
+            stroke.points.append(point)
+            added += 1
+        }
+        guard added > 0 else { return }
+        liveStroke = stroke
+
+        // The curve and flat end next to the new points move too.
+        let changed = stroke.points.suffix(added + 3).map { engine.camera.screenPoint(for: $0) }
+        guard let first = changed.first else { return }
+        let margin = stroke.style.strokeWidth * engine.camera.zoom + 4
+        let area = changed.dropFirst().reduce(CGRect(origin: first, size: .zero)) {
+            $0.union(CGRect(origin: $1, size: .zero))
+        }
+        setNeedsDisplay(area.insetBy(dx: -margin, dy: -margin))
+    }
+
+    func endLiveStroke() -> LiveStroke? {
+        defer {
+            liveStroke = nil
+            setNeedsDisplay()
+        }
+        return liveStroke
     }
 
     var marqueeWorld: CGRect? {
@@ -59,12 +100,15 @@ final class BoardSurfaceView: UIView {
 
         context.saveGState()
         camera.apply(to: context)
-        BoardRenderer.draw(elements: engine.elements, in: context, options: RenderOptions(isDark: isDark))
+        let origin = camera.worldPoint(for: rect.origin)
+        let options = RenderOptions(
+            isDark: isDark,
+            visibleRect: CGRect(x: origin.x, y: origin.y, width: rect.width / camera.zoom, height: rect.height / camera.zoom)
+        )
+        // The live stroke goes through the same pass as finished ones, so lifting changes nothing.
+        BoardRenderer.draw(elements: engine.elements + [liveStroke?.element].compactMap { $0 }, in: context, options: options)
         if let draftElement {
             BoardRenderer.draw(element: draftElement, in: context, options: RenderOptions(isDark: isDark))
-        }
-        if let liveStroke {
-            drawLiveStroke(liveStroke, in: context, isDark: isDark)
         }
         context.restoreGState()
 
@@ -104,56 +148,6 @@ final class BoardSurfaceView: UIView {
     }
 
     // MARK: Transient drawing
-
-    private func drawLiveStroke(_ stroke: LiveStroke, in context: CGContext, isDark: Bool) {
-        let points = stroke.points
-        guard let first = points.first else { return }
-        let color = stroke.style.stroke.adapted(forDarkMode: isDark).uiColor
-
-        if stroke.style.isHighlighter {
-            guard points.count > 1 else { return }
-            let path = CGMutablePath()
-            path.move(to: first)
-            for point in points.dropFirst() {
-                path.addLine(to: point)
-            }
-            context.saveGState()
-            context.setBlendMode(isDark ? .screen : .multiply)
-            context.setAlpha(0.55)
-            context.setStrokeColor(color.cgColor)
-            context.setLineWidth(stroke.style.strokeWidth)
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
-            context.addPath(path)
-            context.strokePath()
-            context.restoreGState()
-            return
-        }
-
-        context.setFillColor(color.cgColor)
-        context.setStrokeColor(color.cgColor)
-        context.setLineWidth(stroke.style.strokeWidth)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-
-        if points.count == 1 {
-            let radius = stroke.style.strokeWidth / 2
-            context.fillEllipse(in: CGRect(x: first.x - radius, y: first.y - radius, width: radius * 2, height: radius * 2))
-            return
-        }
-
-        context.beginPath()
-        context.move(to: first)
-        var previous = first
-        for index in 1..<points.count {
-            let current = points[index]
-            let mid = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
-            context.addQuadCurve(to: mid, control: previous)
-            previous = current
-        }
-        context.addLine(to: previous)
-        context.strokePath()
-    }
 
     private func drawMarquee(_ rect: CGRect, in context: CGContext, isDark: Bool) {
         let color = Theme.selectionColor(isDark: isDark)

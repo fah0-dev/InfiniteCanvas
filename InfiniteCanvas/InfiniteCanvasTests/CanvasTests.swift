@@ -1,0 +1,217 @@
+import UIKit
+import XCTest
+@testable import InfiniteCanvas
+
+final class CanvasTests: XCTestCase {
+    // MARK: Highlighter
+
+    private func highlight(from start: CGPoint, to end: CGPoint, color: RGBAColor = Palette.highlightPink) -> BoardElement {
+        let points = (0...20).map { step -> (point: CGPoint, pressure: CGFloat) in
+            let t = CGFloat(step) / 20
+            return (CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t), 1)
+        }
+        return CanvasGeometry.strokeElement(worldPoints: points, style: .highlighter(color: color, width: 30))!
+    }
+
+    private func pixel(_ point: CGPoint, elements: [BoardElement], isDark: Bool) -> [Int] {
+        var data = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &data, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(Theme.canvasColor(isDark: isDark).cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        context.translateBy(x: -point.x, y: -point.y)
+        BoardRenderer.draw(elements: elements, in: context, options: RenderOptions(isDark: isDark))
+        return data.prefix(3).map(Int.init)
+    }
+
+    /// The bug from the video: going over the same place several times turned the ink almost white.
+    func testRepeatedHighlighterPassesDoNotBuildUp() {
+        let pass = highlight(from: CGPoint(x: 0, y: 50), to: CGPoint(x: 200, y: 50))
+        let passes = (0..<8).map { highlight(from: CGPoint(x: 0, y: 46 + CGFloat($0)), to: CGPoint(x: 200, y: 50)) }
+        for isDark in [false, true] {
+            let once = pixel(CGPoint(x: 100, y: 50), elements: [pass], isDark: isDark)
+            let often = pixel(CGPoint(x: 100, y: 50), elements: passes, isDark: isDark)
+            let paper = pixel(CGPoint(x: 100, y: 50), elements: [], isDark: isDark)
+            for channel in 0..<3 {
+                XCTAssertEqual(once[channel], often[channel], accuracy: 2, "dark: \(isDark)")
+            }
+            XCTAssertNotEqual(once, paper)
+        }
+    }
+
+    /// What is painted while drawing is the element that gets stored when the pencil lifts.
+    func testLiveHighlighterMatchesFinishedStroke() {
+        let points = (0...30).map { CGPoint(x: CGFloat($0) * 5, y: 40 + 8 * sin(CGFloat($0) / 4)) }
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let live = LiveStroke(points: points, style: engine.styleForNewElement(tool: .highlighter)).element!
+        engine.enhancesHandwriting = true
+        engine.addStrokeElement(live)
+        XCTAssertEqual(engine.elements.count, 1)
+        XCTAssertEqual(engine.elements[0].points, live.points)
+        XCTAssertEqual(engine.elements[0].frame, live.frame)
+        XCTAssertEqual(engine.elements[0].style, live.style)
+    }
+
+    func testSkippingInvisibleElementsKeepsVisibleOnes() {
+        let element = highlight(from: CGPoint(x: 0, y: 50), to: CGPoint(x: 200, y: 50))
+        let all = pixel(CGPoint(x: 100, y: 50), elements: [element], isDark: true)
+        XCTAssertNotEqual(all, pixel(CGPoint(x: 100, y: 500), elements: [element], isDark: true))
+    }
+
+    // MARK: Handwriting enhancer
+
+    private func wave(amplitude: CGFloat, wavelength: CGFloat, jitter: CGFloat) -> BoardElement {
+        let points = (0...300).map { step -> (point: CGPoint, pressure: CGFloat) in
+            let x = CGFloat(step)
+            let noise = step % 2 == 0 ? jitter : -jitter
+            return (CGPoint(x: x, y: 100 + amplitude * sin(x / wavelength * 2 * .pi) + noise), step % 2 == 0 ? 0.6 : 1)
+        }
+        return CanvasGeometry.strokeElement(worldPoints: points, style: .pen(color: Palette.ink, width: 4))!
+    }
+
+    /// Mean absolute second difference: high for shaky lines.
+    private func roughness(_ element: BoardElement) -> CGFloat {
+        let p = element.points
+        var total: CGFloat = 0
+        for i in 1..<(p.count - 1) { total += abs(p[i - 1].y - 2 * p[i].y + p[i + 1].y) }
+        return total / CGFloat(p.count - 2)
+    }
+
+    func testEnhancerRemovesJitterButKeepsLetterShapes() {
+        let shaky = wave(amplitude: 15, wavelength: 40, jitter: 0.8)
+        let clean = wave(amplitude: 15, wavelength: 40, jitter: 0)
+        let result = HandwritingEnhancer.smoothed(shaky, unit: 1)
+        XCTAssertLessThan(roughness(result), roughness(shaky) * 0.2)
+        XCTAssertEqual(result.frame.height, clean.frame.height, accuracy: 3)
+        XCTAssertEqual(result.frame.width, clean.frame.width, accuracy: 1)
+        XCTAssertEqual(result.id, shaky.id)
+        for (a, b) in [(result.points.first!, shaky.points.first!), (result.points.last!, shaky.points.last!)] {
+            XCTAssertEqual(a.x + result.frame.minX, b.x + shaky.frame.minX, accuracy: 0.01)
+            XCTAssertEqual(a.y + result.frame.minY, b.y + shaky.frame.minY, accuracy: 0.01)
+        }
+    }
+
+    /// The teeth of letters such as seen are small and close together and must survive.
+    func testEnhancerKeepsArabicTeeth() {
+        let teeth = wave(amplitude: 4, wavelength: 11, jitter: 0)
+        let result = HandwritingEnhancer.smoothed(teeth, unit: 1)
+        XCTAssertGreaterThan(result.frame.height, teeth.frame.height * 0.75)
+    }
+
+    func testEnhancerOffLeavesInkUntouched() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let shaky = wave(amplitude: 15, wavelength: 40, jitter: 0.8)
+        engine.enhancesHandwriting = false
+        engine.addStrokeElement(shaky)
+        XCTAssertEqual(engine.elements[0].points, shaky.points)
+        engine.enhancesHandwriting = true
+        engine.addStrokeElement(shaky)
+        XCTAssertNotEqual(engine.elements[1].points, shaky.points)
+    }
+
+    func testEnhanceStraightensSlantedLine() {
+        let letters = (0..<6).map { index -> BoardElement in
+            var letter = wave(amplitude: 8, wavelength: 30, jitter: 0)
+            letter.frame.origin = CGPoint(x: CGFloat(index) * 310, y: CGFloat(index) * 310 * tan(8 * .pi / 180))
+            return CanvasGeometry.rotated(letter, by: 8 * .pi / 180, around: letter.frame.origin)
+        }
+        XCTAssertNotNil(HandwritingEnhancer.slant(of: letters))
+        XCTAssertNil(HandwritingEnhancer.slant(of: HandwritingEnhancer.enhancedLine(letters)))
+    }
+
+    // MARK: Size
+
+    private func engineWithWriting(zoom: CGFloat) -> CanvasEngine {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.camera.zoom = zoom
+        // The same 40 pt tall squiggle on screen, whatever the zoom.
+        let points = (0...40).map { step -> (point: CGPoint, pressure: CGFloat) in
+            let screen = CGPoint(x: CGFloat(step) * 3, y: 200 + 20 * sin(CGFloat(step) / 3))
+            return (engine.camera.worldPoint(for: screen), 1)
+        }
+        engine.addStroke(worldPoints: points, tool: .pen)
+        engine.selection = [engine.elements[0].id]
+        return engine
+    }
+
+    func testAutoSizeMakesWritingFromAnyZoomTheSame() {
+        let reference = engineWithWriting(zoom: 1).elements[0]
+        for zoom in [0.1, 0.5, 4, 8] as [CGFloat] {
+            let engine = engineWithWriting(zoom: zoom)
+            XCTAssertEqual(engine.selectionSizeScale, 1 / zoom, accuracy: 0.001)
+            engine.autoSizeSelection()
+            XCTAssertEqual(engine.elements[0].frame.height, reference.frame.height, accuracy: 0.5)
+            XCTAssertEqual(engine.elements[0].style.strokeWidth, reference.style.strokeWidth)
+            XCTAssertEqual(engine.selectionSizeScale, 1, accuracy: 0.001)
+            engine.undo()
+            XCTAssertEqual(engine.selectionSizeScale, 1 / zoom, accuracy: 0.001)
+        }
+    }
+
+    func testSizeSliderIsAbsoluteAndOneUndoStep() {
+        let engine = engineWithWriting(zoom: 1)
+        let before = engine.elements[0]
+        engine.beginGestureEdit()
+        for scale in [1.5, 2, 3] as [CGFloat] { engine.resize([before], toScale: scale) }
+        engine.commitGestureEdit()
+        XCTAssertEqual(engine.elements[0].frame.width, before.frame.width * 3, accuracy: 0.01)
+        XCTAssertEqual(engine.elements[0].center.x, before.center.x, accuracy: 0.01)
+        XCTAssertEqual(engine.selectionSizeScale, 3, accuracy: 0.001)
+        engine.undo()
+        XCTAssertEqual(engine.elements[0], before)
+    }
+
+    // MARK: Colors
+
+    func testMostUsedColorsComeFirstAndPersist() {
+        let name = "ColorUsageTests"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        let store = ColorUsageStore(storage: defaults)
+        let teal = RGBAColor(red: 0, green: 0.5, blue: 0.5, exact: true)
+        XCTAssertEqual(store.mostUsed(.ink, limit: 6), Palette.strokeColors)
+        store.record(Palette.blue, slot: .ink)
+        store.record(teal, slot: .ink)
+        store.record(teal, slot: .ink)
+        XCTAssertEqual(Array(ColorUsageStore(storage: defaults).mostUsed(.ink, limit: 6).prefix(2)), [teal, Palette.blue])
+        XCTAssertEqual(store.mostUsed(.highlighter, limit: 6), Palette.highlightColors)
+    }
+
+    func testMixedColorsAreShownExactlyInDarkMode() {
+        let navy = RGBAColor(red: 0, green: 0, blue: 0.4, exact: true)
+        XCTAssertEqual(navy.adapted(forDarkMode: true), navy)
+        XCTAssertNotEqual(Palette.ink.adapted(forDarkMode: true), Palette.ink)
+    }
+
+    // MARK: Documents and text
+
+    /// Boards saved by the previous version have neither `exact` nor `naturalZoom`.
+    func testOldBoardsStillOpen() throws {
+        let json = """
+        {"version":1,"gridEnabled":false,"initialized":true,"camera":{"origin":[0,0],"zoom":1},"elements":[
+        {"id":"6B29FC40-CA47-1067-B31D-00DD010662DA","kind":"stroke","frame":[[0,0],[10,10]],"rotation":0,"text":"",
+        "points":[{"x":0,"y":0,"pressure":1},{"x":10,"y":10,"pressure":1}],
+        "style":{"stroke":{"red":1,"green":0,"blue":0,"alpha":1},"strokeWidth":4,"opacity":1,"fontSize":28,"isHighlighter":false}}]}
+        """
+        let document = try JSONDecoder().decode(BoardDocument.self, from: Data(json.utf8))
+        XCTAssertEqual(document.elements.count, 1)
+        XCTAssertNil(document.elements[0].naturalZoom)
+    }
+
+    func testTranslationDirectionAndInsert() {
+        XCTAssertEqual(TranslationDirection.detect("السرعة النهائية v"), .arabicToEnglish)
+        XCTAssertEqual(TranslationDirection.detect("Final velocity"), .englishToArabic)
+
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.insertText("Hello", sourceIDs: [], replacing: false)
+        let id = engine.elements[0].id
+        engine.insertText("مرحبا", sourceIDs: [id], replacing: false)
+        XCTAssertEqual(engine.elements.count, 2)
+        XCTAssertGreaterThan(engine.elements[1].frame.minY, engine.elements[0].frame.maxY)
+        engine.insertText("أهلا", sourceIDs: [id], replacing: true)
+        XCTAssertEqual(engine.elements.map(\.text), ["مرحبا", "أهلا"])
+    }
+}

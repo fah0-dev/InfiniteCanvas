@@ -73,6 +73,9 @@ struct BoardElement: Identifiable, Codable, Equatable {
     var text: String
     var imageID: UUID?
     var groupID: UUID?
+    /// The board zoom at which this element would look normal-sized: the zoom it was drawn at,
+    /// adjusted whenever it is rescaled. `nil` for elements saved before this was tracked.
+    var naturalZoom: CGFloat?
 
     init(
         id: UUID = UUID(),
@@ -83,7 +86,8 @@ struct BoardElement: Identifiable, Codable, Equatable {
         points: [InkPoint] = [],
         text: String = "",
         imageID: UUID? = nil,
-        groupID: UUID? = nil
+        groupID: UUID? = nil,
+        naturalZoom: CGFloat? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -94,6 +98,7 @@ struct BoardElement: Identifiable, Codable, Equatable {
         self.text = text
         self.imageID = imageID
         self.groupID = groupID
+        self.naturalZoom = naturalZoom
     }
 
     var center: CGPoint {
@@ -106,6 +111,14 @@ struct BoardElement: Identifiable, Codable, Equatable {
 
     var supportsCornerResize: Bool {
         kind != .text
+    }
+
+    var isHighlighterStroke: Bool {
+        kind == .stroke && style.isHighlighter
+    }
+
+    var isPenStroke: Bool {
+        kind == .stroke && !style.isHighlighter
     }
 
     var isShape: Bool {

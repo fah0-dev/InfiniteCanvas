@@ -17,6 +17,9 @@ struct BoardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("fingerDrawing") private var fingerDrawing = false
+    @AppStorage("handwritingEnhancer") private var enhancesHandwriting = true
+    @AppStorage(DockPosition.toolbarKey) private var toolbarDock: DockPosition = .bottomCenter
+    @AppStorage(DockPosition.panelKey) private var panelDock: DockPosition = .bottomLeft
 
     @State private var engine: CanvasEngine
     @State private var photoItem: PhotosPickerItem?
@@ -24,6 +27,7 @@ struct BoardView: View {
     @State private var showFiles = false
     @State private var showImageSource = false
     @State private var exportFile: ExportFile?
+    @State private var translation: TranslationRequest?
     @State private var errorMessage: String?
 
     init(item: FileItem) {
@@ -37,7 +41,7 @@ struct BoardView: View {
             CanvasHostRepresentable(engine: engine)
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
+            VStack(spacing: 12) {
                 BoardTopBar(
                     title: item.name,
                     engine: engine,
@@ -46,25 +50,23 @@ struct BoardView: View {
                     onExportPNG: { exportBoard(asPDF: false) },
                     onExportPDF: { exportBoard(asPDF: true) },
                     onSelectAll: { engine.selectAll() },
-                    onZoomToFit: { engine.zoomToFit() }
+                    onZoomToFit: { engine.zoomToFit() },
+                    onTranslate: openTranslator
                 )
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                Spacer(minLength: 0)
-            }
-
-            VStack(spacing: 12) {
-                Spacer(minLength: 0)
-                HStack(alignment: .bottom, spacing: 12) {
+                if toolbarDock.isTop { toolbar }
+                if panelDock.isTop {
                     contextualPanel
-                    Spacer(minLength: 0)
-                    ZoomControls(engine: engine)
+                        .frame(maxWidth: .infinity, alignment: panelDock.alignment)
+                        .layoutPriority(1)
                 }
-                .padding(.horizontal, 16)
-                FloatingToolbar(engine: engine) { showImageSource = true }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                Spacer(minLength: 0)
+                bottomRow
+                    .layoutPriority(1)
+                if !toolbarDock.isTop { toolbar }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
 
             TextEditorOverlay(engine: engine)
         }
@@ -85,6 +87,9 @@ struct BoardView: View {
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url])
         }
+        .sheet(item: $translation) { request in
+            TranslatorSheet(engine: engine, request: request)
+        }
         .alert("Something Went Wrong", isPresented: errorBinding) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -92,6 +97,7 @@ struct BoardView: View {
         }
         .task {
             engine.fingerDraws = fingerDrawing
+            engine.enhancesHandwriting = enhancesHandwriting
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.2))
                 if Task.isCancelled { break }
@@ -100,6 +106,9 @@ struct BoardView: View {
         }
         .onChange(of: fingerDrawing) { _, newValue in
             engine.fingerDraws = newValue
+        }
+        .onChange(of: enhancesHandwriting) { _, newValue in
+            engine.enhancesHandwriting = newValue
         }
         .onChange(of: photoItem) { _, newValue in
             guard let newValue else { return }
@@ -122,9 +131,37 @@ struct BoardView: View {
                 Spacer()
                 Button("Done") {
                     engine.commitTextEditing()
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 }
             }
         }
+    }
+
+    // MARK: Floating bars
+
+    private var toolbar: some View {
+        FloatingToolbar(engine: engine) { showImageSource = true }
+            .frame(maxWidth: .infinity, alignment: toolbarDock.alignment)
+    }
+
+    /// The zoom controls stay in the bottom right corner; a panel docked there stacks above them.
+    private var bottomRow: some View {
+        ZStack(alignment: .bottom) {
+            HStack(alignment: .bottom, spacing: 12) {
+                if panelDock == .bottomLeft { contextualPanel }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 12) {
+                    if panelDock == .bottomRight { contextualPanel }
+                    ZoomControls(engine: engine)
+                }
+            }
+            if panelDock == .bottomCenter { contextualPanel }
+        }
+    }
+
+    private func openTranslator() {
+        engine.commitTextEditing()
+        translation = TranslationRequest(elementIDs: engine.selection)
     }
 
     @ViewBuilder
@@ -134,7 +171,7 @@ struct BoardView: View {
         } else if engine.activeTool == .eraser {
             EraserHintPanel()
         } else if !engine.selection.isEmpty {
-            PropertiesPanel(engine: engine)
+            PropertiesPanel(engine: engine, onTranslate: openTranslator)
         }
     }
 

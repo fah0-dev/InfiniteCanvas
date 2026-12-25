@@ -5,9 +5,10 @@ import UIKit
 ///
 /// Layers:
 /// - `BoardSurfaceView` paints everything the engine holds.
-/// - `PKCanvasView` sits on top as the *live capture surface only*. With `.pencilOnly` it gives palm
-///   rejection, pressure and tilt for Apple Pencil, and its strokes are converted into world-space
-///   `BoardElement`s as soon as they finish, then cleared. The canvas itself never scrolls or zooms;
+/// - `PKCanvasView` sits on top as the *live capture surface for the pen only*. With `.pencilOnly` it
+///   gives palm rejection, pressure and tilt for Apple Pencil, and its strokes are converted into
+///   world-space `BoardElement`s as soon as they finish, then cleared. The highlighter does not use
+///   it: `PencilStrokeRecognizer` feeds the surface so live and finished marker ink look the same. The canvas itself never scrolls or zooms;
 ///   the engine's `Camera` is the single source of truth for pan/zoom.
 ///
 /// Gestures (all routed through the engine):
@@ -25,6 +26,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     private let pointerPan = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
     private let doubleTapGesture = UITapGestureRecognizer()
+    private let pencilHighlight = PencilStrokeRecognizer()
 
     private enum Interaction {
         case idle
@@ -35,7 +37,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         case creating(tool: BoardTool, startWorld: CGPoint)
         case marquee(startWorld: CGPoint)
         case erasing
-        case fingerDrawing(tool: BoardTool)
+        case fingerDrawing
     }
 
     private var interaction: Interaction = .idle
@@ -89,6 +91,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         inkCanvas.contentInsetAdjustmentBehavior = .never
         inkCanvas.drawingPolicy = .pencilOnly
         inkCanvas.delegate = self
+        // Ink colors are already adapted to dark paper; stop PencilKit from inverting them again.
+        inkCanvas.overrideUserInterfaceStyle = .light
         inkCanvas.isUserInteractionEnabled = false
     }
 
@@ -126,6 +130,12 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         addGestureRecognizer(doubleTapGesture)
 
         tapGesture.require(toFail: doubleTapGesture)
+
+        pencilHighlight.addTarget(self, action: #selector(handlePencilHighlight(_:)))
+        pencilHighlight.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        pencilHighlight.isEnabled = false
+        pencilHighlight.delegate = self
+        addGestureRecognizer(pencilHighlight)
     }
 
     /// Pushes engine state (tool, ink color/width, elements, camera) into the two layers.
@@ -139,19 +149,14 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
     private func syncInkCanvas() {
         let tool = engine.activeTool
-        let usesInk = tool.isInkTool
-        inkCanvas.isUserInteractionEnabled = usesInk
-        guard usesInk else { return }
-        let zoom = engine.camera.zoom
-        if tool == .pen {
-            let width = max(engine.penWidth * zoom, 1)
-            let color = engine.penColor.adapted(forDarkMode: isDark).uiColor
-            inkCanvas.tool = PKInkingTool(.pen, color: color, width: width)
-        } else {
-            let width = max(engine.highlighterWidth * zoom, 4)
-            let color = engine.highlighterColor.adapted(forDarkMode: isDark).uiColor.withAlphaComponent(0.5)
-            inkCanvas.tool = PKInkingTool(.marker, color: color, width: width)
+        inkCanvas.isUserInteractionEnabled = tool == .pen
+        if pencilHighlight.isEnabled != (tool == .highlighter) {
+            pencilHighlight.isEnabled = tool == .highlighter
         }
+        guard tool == .pen else { return }
+        let width = max(engine.penWidth * engine.camera.zoom, 1)
+        let color = engine.penColor.adapted(forDarkMode: isDark).uiColor
+        inkCanvas.tool = PKInkingTool(.pen, color: color, width: width)
     }
 
     // MARK: UIGestureRecognizerDelegate
@@ -164,7 +169,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             // Broad finger contacts are palms resting on the glass.
             if touch.type == .direct && touch.majorRadius > 42 { return false }
             if engine.activeTool.isInkTool && touch.type == .pencil {
-                // Apple Pencil with pen/highlighter is drawn by PencilKit instead.
+                // PencilKit draws the pen and `pencilHighlight` the highlighter.
                 return false
             }
             return true
@@ -258,6 +263,31 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         engine.beginEditingText(hit.id)
     }
 
+    // MARK: Pencil highlighter
+
+    @objc private func handlePencilHighlight(_ gesture: PencilStrokeRecognizer) {
+        let points = gesture.takePoints().map { engine.camera.worldPoint(for: $0) }
+        switch gesture.state {
+        case .began:
+            guard let first = points.first else { return }
+            if engine.editingTextID != nil { engine.commitTextEditing() }
+            surface.beginLiveStroke(LiveStroke(points: [first], style: engine.styleForNewElement(tool: .highlighter)))
+            surface.extendLiveStroke(with: Array(points.dropFirst()))
+        case .changed:
+            surface.extendLiveStroke(with: points)
+        case .ended:
+            surface.extendLiveStroke(with: points)
+            finishLiveStroke()
+        default:
+            _ = surface.endLiveStroke()
+        }
+    }
+
+    private func finishLiveStroke() {
+        guard let stroke = surface.endLiveStroke(), let element = stroke.element else { return }
+        engine.addStrokeElement(element)
+    }
+
     // MARK: Pointer pan
 
     @objc private func handlePointerPan(_ gesture: UIPanGestureRecognizer) {
@@ -275,6 +305,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         default:
             break
         }
+        // A live stroke repaints just the area it touches.
+        if case .fingerDrawing = interaction { return }
         surface.setNeedsDisplay()
     }
 
@@ -288,8 +320,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
         if tool.isInkTool {
             if engine.fingerDraws {
-                interaction = .fingerDrawing(tool: tool)
-                surface.liveStroke = LiveStroke(points: [world], style: engine.styleForNewElement(tool: tool))
+                interaction = .fingerDrawing
+                surface.beginLiveStroke(LiveStroke(points: [world], style: engine.styleForNewElement(tool: tool)))
             } else {
                 interaction = .panning
             }
@@ -435,13 +467,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             erase(at: world)
 
         case .fingerDrawing:
-            guard var stroke = surface.liveStroke else { break }
-            if let last = stroke.points.last {
-                let distance = hypot(world.x - last.x, world.y - last.y)
-                if distance * zoom < 0.7 { break }
-            }
-            stroke.points.append(world)
-            surface.liveStroke = stroke
+            surface.extendLiveStroke(with: [world])
         }
     }
 
@@ -463,8 +489,9 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         case .creating(let tool, let startWorld):
             let draft = surface.draftElement
             surface.draftElement = nil
-            guard !cancelled, let draft else { return }
+            guard !cancelled, var draft else { return }
             let zoom = engine.camera.zoom
+            draft.naturalZoom = zoom
             if draft.frame.width * zoom < 6 && draft.frame.height * zoom < 6 {
                 // A tap-like drag creates the default-sized shape instead of a sliver.
                 let point = engine.gridEnabled ? CanvasGeometry.snapped(startWorld) : startWorld
@@ -483,11 +510,12 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
                 engine.commitGestureEdit()
             }
 
-        case .fingerDrawing(let tool):
-            let points = surface.liveStroke?.points ?? []
-            surface.liveStroke = nil
-            guard !cancelled, !points.isEmpty else { return }
-            engine.addStroke(worldPoints: points.map { (point: $0, pressure: 1) }, tool: tool)
+        case .fingerDrawing:
+            if cancelled {
+                _ = surface.endLiveStroke()
+            } else {
+                finishLiveStroke()
+            }
         }
     }
 
@@ -507,13 +535,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         isExtractingPencilStroke = true
         defer { isExtractingPencilStroke = false }
 
-        let tool = engine.activeTool
-        let converted: [BoardElement]
-        if tool.isInkTool {
-            converted = drawing.strokes.compactMap { makeStrokeElement(from: $0, tool: tool) }
-        } else {
-            converted = []
-        }
+        // PencilKit may report a stroke a moment after it ends, when another tool is already active.
+        let converted = drawing.strokes.compactMap { makeStrokeElement(from: $0) }
         // The capture canvas only ever holds the stroke that just finished.
         canvasView.drawing = PKDrawing()
 
@@ -524,14 +547,13 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         surface.setNeedsDisplay()
     }
 
-    private func makeStrokeElement(from stroke: PKStroke, tool: BoardTool) -> BoardElement? {
+    private func makeStrokeElement(from stroke: PKStroke) -> BoardElement? {
         let path = stroke.path
         let count = path.count
         guard count > 0 else { return nil }
 
         let camera = engine.camera
         let zoom = camera.zoom
-        let isHighlighter = tool == .highlighter
 
         // Resample by a world-relative step so stored strokes keep an even point density at any zoom.
         let range: ClosedRange<CGFloat> = 0...CGFloat(count - 1)
@@ -542,14 +564,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         worldPoints.reserveCapacity(sampled.count)
         for point in sampled {
             let world = camera.worldPoint(for: point.location)
-            let pressure: CGFloat
-            if isHighlighter {
-                pressure = 1
-            } else {
-                let force = min(max(point.force, 0), 1)
-                pressure = 0.4 + 0.8 * force
-            }
-            worldPoints.append((world, pressure))
+            let force = min(max(point.force, 0), 1)
+            worldPoints.append((world, 0.4 + 0.8 * force))
         }
 
         if worldPoints.isEmpty {
@@ -562,7 +578,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
         return CanvasGeometry.strokeElement(
             worldPoints: limitDensity(worldPoints, maxCount: 2600),
-            style: engine.styleForNewElement(tool: tool)
+            style: engine.styleForNewElement(tool: .pen)
         )
     }
 

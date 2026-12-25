@@ -32,6 +32,7 @@ enum Theme {
     static let accent = dynamic(0x5B57D1, 0x8B87FF)
     static let accentSoft = dynamic(0xEDECFB, 0x2A2844)
     static let danger = dynamic(0xD64545, 0xFF6F6F)
+    static let controlFill = dynamic(0xF3F2EE, 0x2A2A30)
     static let scrim = dynamic(0x1D1D21, 0x000000)
 
     static func dynamic(_ light: UInt32, _ dark: UInt32) -> UIColor {
@@ -72,5 +73,6 @@ extension Color {
     static let textSecondary = Color(uiColor: Theme.textSecondary)
     static let accentSoft = Color(uiColor: Theme.accentSoft)
     static let danger = Color(uiColor: Theme.danger)
+    static let controlFill = Color(uiColor: Theme.controlFill)
     static let scrim = Color(uiColor: Theme.scrim)
 }
