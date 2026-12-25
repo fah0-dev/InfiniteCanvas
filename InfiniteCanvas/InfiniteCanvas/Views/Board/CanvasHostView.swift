@@ -207,7 +207,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         let translation = gesture.translation(in: self)
         gesture.setTranslation(.zero, in: self)
         if translation != .zero {
-            engine.panCamera(byScreen: translation)
+            engine.panCamera(byScreen: CGSize(width: translation.x, height: translation.y))
             surface.setNeedsDisplay()
         }
     }
