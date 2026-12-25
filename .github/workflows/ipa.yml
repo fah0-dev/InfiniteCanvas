@@ -1,0 +1,25 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build unsigned IPA
+        run: |
+          project=$(find . -name InfiniteCanvas.xcodeproj -type d | head -n 1)
+          xcodebuild -project "$project" -target InfiniteCanvas \
+            -sdk iphoneos -configuration Release \
+            CODE_SIGNING_ALLOWED=NO build
+          app=$(find . -path "*Release-iphoneos/InfiniteCanvas.app" -type d | head -n 1)
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qr InfiniteCanvas.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InfiniteCanvas-ipa
+          path: InfiniteCanvas.ipa
