@@ -1,0 +1,19 @@
+name: Build iPad app
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iPad simulator
+        run: |
+          project=$(find . -name InfiniteCanvas.xcodeproj -type d | head -n 1)
+          xcodebuild -version
+          xcodebuild -project "$project" -target InfiniteCanvas \
+            -sdk iphonesimulator -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO build

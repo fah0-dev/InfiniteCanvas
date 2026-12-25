@@ -1,0 +1,117 @@
+import CoreGraphics
+import Foundation
+
+enum ElementKind: String, Codable, CaseIterable {
+    case stroke
+    case rectangle
+    case ellipse
+    case triangle
+    case diamond
+    case arrow
+    case line
+    case text
+    case image
+}
+
+struct InkPoint: Codable, Hashable {
+    var x: CGFloat
+    var y: CGFloat
+    /// Width multiplier. Pen strokes carry Apple Pencil pressure here; shapes and highlighters use 1.
+    var pressure: CGFloat
+
+    init(x: CGFloat, y: CGFloat, pressure: CGFloat = 1) {
+        self.x = x
+        self.y = y
+        self.pressure = pressure
+    }
+
+    init(_ point: CGPoint, pressure: CGFloat = 1) {
+        self.init(x: point.x, y: point.y, pressure: pressure)
+    }
+
+    var point: CGPoint { CGPoint(x: x, y: y) }
+}
+
+struct ElementStyle: Codable, Hashable {
+    var stroke: RGBAColor
+    var fill: RGBAColor?
+    var strokeWidth: CGFloat
+    var opacity: Double
+    var fontSize: CGFloat
+    var isHighlighter: Bool
+
+    static func pen(color: RGBAColor, width: CGFloat) -> ElementStyle {
+        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false)
+    }
+
+    static func highlighter(color: RGBAColor, width: CGFloat) -> ElementStyle {
+        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: true)
+    }
+
+    static func shape(stroke: RGBAColor, fill: RGBAColor?, width: CGFloat) -> ElementStyle {
+        ElementStyle(stroke: stroke, fill: fill, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false)
+    }
+
+    static func text(color: RGBAColor, fontSize: CGFloat) -> ElementStyle {
+        ElementStyle(stroke: color, fill: nil, strokeWidth: 2, opacity: 1, fontSize: fontSize, isHighlighter: false)
+    }
+}
+
+/// A single drawable object on the board.
+///
+/// `frame` is the element's unrotated bounding box in world coordinates and its content is stored in
+/// local coordinates from `(0, 0)` to `(frame.width, frame.height)`. `rotation` turns the box around
+/// its center, which keeps moving, resizing and rotating independent from the content itself.
+struct BoardElement: Identifiable, Codable, Equatable {
+    var id: UUID
+    var kind: ElementKind
+    var frame: CGRect
+    var rotation: CGFloat
+    var style: ElementStyle
+    /// Freehand strokes and line/arrow endpoints, in local coordinates.
+    var points: [InkPoint]
+    var text: String
+    var imageID: UUID?
+    var groupID: UUID?
+
+    init(
+        id: UUID = UUID(),
+        kind: ElementKind,
+        frame: CGRect,
+        rotation: CGFloat = 0,
+        style: ElementStyle,
+        points: [InkPoint] = [],
+        text: String = "",
+        imageID: UUID? = nil,
+        groupID: UUID? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.frame = frame
+        self.rotation = rotation
+        self.style = style
+        self.points = points
+        self.text = text
+        self.imageID = imageID
+        self.groupID = groupID
+    }
+
+    var center: CGPoint {
+        CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    var localRect: CGRect {
+        CGRect(origin: .zero, size: frame.size)
+    }
+
+    var supportsCornerResize: Bool {
+        kind != .text
+    }
+
+    var isShape: Bool {
+        switch kind {
+        case .rectangle, .ellipse, .triangle, .diamond: return true
+        default: return false
+        }
+    }
+}
