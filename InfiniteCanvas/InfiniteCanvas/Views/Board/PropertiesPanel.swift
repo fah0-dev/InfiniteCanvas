@@ -176,7 +176,7 @@ struct PropertiesPanel: View {
             HStack {
                 sectionLabel("Size")
                 Spacer()
-                Text("\(Int((scale * 100).rounded()))%")
+                Text(verbatim: "\(Int((scale * 100).rounded()))%")
                     .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("sizeValue")

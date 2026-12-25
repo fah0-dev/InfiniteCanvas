@@ -14,12 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: unit
-            only: InfiniteCanvasTests
           - name: highlighter-colors
             only: InfiniteCanvasUITests/BoardUITests/testHighlighterAndColors
-          - name: docking
-            only: InfiniteCanvasUITests/BoardUITests/testDocking
+          - name: unit-docking
+            only: InfiniteCanvasTests -only-testing:InfiniteCanvasUITests/BoardUITests/testDocking
           - name: size-translator
             only: InfiniteCanvasUITests/BoardUITests/testAutoSizeAndTranslator
     steps:
@@ -28,6 +26,9 @@ jobs:
         run: |
           project=$(find . -name InfiniteCanvas.xcodeproj -type d | head -n 1)
           device=$(xcrun simctl list devices available | grep -m1 "iPad" | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl ui "$device" appearance dark
           xcodebuild test -project "$project" -scheme InfiniteCanvas \
             -destination "id=$device" -parallel-testing-enabled NO \
             -only-testing:${{ matrix.only }} \

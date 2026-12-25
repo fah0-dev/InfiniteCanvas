@@ -5,9 +5,8 @@ final class BoardUITests: XCTestCase {
     private var app: XCUIApplication!
 
     override func setUp() {
-        continueAfterFailure = false
+        continueAfterFailure = true
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCUIDevice.shared.appearance = .dark
         app = XCUIApplication()
         app.launchArguments = ["-fingerDrawing", "YES"]
         app.launch()
@@ -56,12 +55,15 @@ final class BoardUITests: XCTestCase {
         XCTAssertTrue(hex.waitForExistence(timeout: 5))
         let before = hex.label
         app.sliders["G channel"].adjust(toNormalizedSliderPosition: 0.2)
+        app.sliders["B channel"].adjust(toNormalizedSliderPosition: 0.9)
+        shoot("2-rgb-sliders")
         XCTAssertNotEqual(hex.label, before)
         let thickness = app.staticTexts["thicknessValue"].label
         app.sliders["Thickness"].adjust(toNormalizedSliderPosition: 0.6)
+        shoot("2-thickness")
         XCTAssertNotEqual(app.staticTexts["thicknessValue"].label, thickness)
         drag(CGVector(dx: 0.45, dy: 0.60), CGVector(dx: 0.70, dy: 0.62))
-        shoot("2-rgb-and-thickness")
+        shoot("2-rgb-stroke")
 
         XCUIDevice.shared.appearance = .light
         app.buttons["Most used"].firstMatch.tap()

@@ -188,7 +188,7 @@ struct ThicknessSection: View {
             HStack {
                 PanelLabel(title)
                 Spacer()
-                Text("\(Int(width.rounded()))")
+                Text(verbatim: "\(Int(width.rounded()))")
                     .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("thicknessValue")
