@@ -70,7 +70,6 @@ extension Color {
     static let panelBorder = Color(uiColor: Theme.panelBorder)
     static let textPrimary = Color(uiColor: Theme.textPrimary)
     static let textSecondary = Color(uiColor: Theme.textSecondary)
-    static let accent = Color(uiColor: Theme.accent)
     static let accentSoft = Color(uiColor: Theme.accentSoft)
     static let danger = Color(uiColor: Theme.danger)
     static let scrim = Color(uiColor: Theme.scrim)
