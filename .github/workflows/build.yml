@@ -9,11 +9,25 @@ jobs:
   build:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build for iPad simulator
         run: |
           project=$(find . -name InfiniteCanvas.xcodeproj -type d | head -n 1)
-          xcodebuild -version
           xcodebuild -project "$project" -target InfiniteCanvas \
             -sdk iphonesimulator -configuration Debug \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Launch and take screenshot
+        run: |
+          app=$(find . -name InfiniteCanvas.app -type d | head -n 1)
+          id=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$app/Info.plist")
+          device=$(xcrun simctl list devices available | grep -m1 "iPad" | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"
+          xcrun simctl launch "$device" "$id"
+          sleep 20
+          xcrun simctl io "$device" screenshot screen.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: screen.png
