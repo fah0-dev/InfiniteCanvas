@@ -3,8 +3,8 @@
 تطبيق iPadOS أصلي (Swift + SwiftUI، بدون WebView) مستوحى من Excalidraw: رسم حر بالـ Apple Pencil،
 أشكال هندسية دقيقة، نصوص، صور وملفات PDF، مع نظام ملفات ومجلدات متداخل وحفظ تلقائي.
 
-> **ملاحظة مهمة:** هذا المشروع كُتب بالكامل كهيكل Xcode جاهز، لكنه **لم يُبنَ أو يُشغَّل** هنا، لأن بيئة v0
-> تعمل على Linux ولا تحتوي على Xcode أو SwiftUI/PencilKit SDK. افتحه على Mac بـ Xcode 16 أو أحدث للبناء والتشغيل.
+> البناء والاختبارات تعمل تلقائيًا على GitHub Actions (macOS + Xcode 16): ملف IPA غير موقّع، لقطة شاشة، واختبارات
+> وحدة وواجهة على محاكي iPad.
 
 ## التشغيل
 
@@ -28,6 +28,19 @@
 | التخزين والتصدير | حفظ تلقائي كل 1.2 ثانية وعند الخروج، `BoardStore` على `Application Support/InfiniteCanvas`، تصدير PNG وPDF (`BoardRenderer`) عبر Share Sheet، مصغّرات تلقائية للملفات |
 | التقنيات | SwiftUI + PencilKit + UIKit (طبقة السبورة فقط) + Core Graphics (فسيفساء الرسم والتصدير) + SwiftData (الفهرس) + FileManager (المحتوى) |
 
+## مزايا الرسم والكتابة
+
+- **الألوان**: تبويب *Most used* يعرض أكثر الألوان استخدامًا فعليًا، وتبويب *RGB* لأي لون بالسلايدر أو بكتابة القيمة.
+  اللون المخلوط بـ RGB يظهر كما هو تمامًا حتى في الوضع الداكن.
+- **السماكة**: Slider للقلم (1–40) وللـ Highlighter (6–80).
+- **الـ Highlighter**: الخط أثناء الرسم وبعد رفع القلم يُرسم بنفس الكود، والتمريرات المتجاورة بنفس اللون طبقة واحدة لا تتراكم.
+- **Handwriting enhancer**: مفتاح تشغيل/إيقاف في لوحة القلم ينعّم الخط العربي والإنجليزي أثناء الكتابة، وزر *Enhance*
+  للخط المحدد ينعّمه ويعدّل ميلان السطر.
+- **الحجم (Size)**: عند التحديد يظهر Slider من 10% إلى 1000%، وزر *Auto* يعيد ما كُتب والسبورة مكبّرة أو مصغّرة إلى حجمه
+  الطبيعي عند 100%.
+- **المترجم**: عربي ↔ إنجليزي على الجهاز (iPadOS 18+) لنص مكتوب أو خط يد محدد أو نص تكتبه، مع استبدال أو إضافة للسبورة.
+- **أماكن الأشرطة**: زر الأسهم في شريط الأدوات وفي لوحة الألوان يختار واحدًا من ستة أماكن، ويُحفظ الاختيار.
+
 ## الإيماءات
 
 - **إصبعان**: تحريك السبورة (Pan).
@@ -44,6 +57,7 @@ InfiniteCanvas/
 ├─ Models/                            BoardElement, ElementStyle, BoardTool, Camera, BoardDocument, FileItem, RGBAColor/Palette
 ├─ Engine/
 │  ├─ CanvasGeometry.swift            إحداثيات محلية/عالمية، Hit testing، تحجيم/تدوير، أشكال
+│  ├─ HandwritingEnhancer.swift       تنعيم خط اليد وتعديل ميلان السطر
 │  └─ CanvasEngine.swift              الحالة + الأدوات + التحديد + Undo/Redo + كل العمليات
 ├─ Rendering/
 │  ├─ BoardRenderer.swift             Core Graphics: رسم العناصر + PNG + PDF + مصغّرات
@@ -51,6 +65,7 @@ InfiniteCanvas/
 │  ├─ ImageStore.swift                كاش الصور
 │  ├─ PDFImport.swift                 تحويل أول صفحة PDF إلى صورة
 │  └─ UIImage+Storage.swift           تطبيع الصور للتخزين
+├─ Translation/                       المترجم وقراءة خط اليد (Translation + Vision)
 ├─ Persistence/
 │  ├─ BoardStore.swift                FileManager: Boards / Thumbnails / Images
 │  └─ FileLibrary.swift               عمليات SwiftData للملفات والمجلدات
@@ -66,7 +81,7 @@ InfiniteCanvas/
   `CanvasHostView` ولوحات SwiftUI تستدعيها فقط.
 - **إحداثيات عالم موحّدة**: `frame` لكل عنصر هو مستطيله غير المُدوَّر في العالم، و`rotation` يدور حول
   المركز؛ الرسم والـ hit testing والتحجيم والتصدير كلها تمر بنفس التحويل (`Camera`).
-- **PencilKit للالتقاط فقط**: الـ PKCanvasView لا يتحرك ولا يتكبّر (scroll/zoom معطّلان)، وبعد رفع القلم
+- **PencilKit لالتقاط القلم فقط** (الـ Highlighter يلتقطه `PencilStrokeRecognizer`): الـ PKCanvasView لا يتحرك ولا يتكبّر (scroll/zoom معطّلان)، وبعد رفع القلم
   تُحوَّل نقاط `PKStrokePath` (بإعادة معاينة حسب الضغط) إلى `BoardElement` بإحداثيات العالم ثم تُفرَّغ اللوحة؛
   لذلك يبقى الخط حادًّا عند أي تكبير ويشارك العناصر الأخرى نفس ترتيب الطبقات والـ Undo.
 - **Dark Mode**: الخلفية الداكنة تستدعي رفع إضاءة ألوان العناصر المتجهة مع الحفاظ على الصبغة
@@ -79,7 +94,7 @@ InfiniteCanvas/
 
 - يحتاج **Xcode 16+** (ملف المشروع بالإصدار 77) و**iPadOS 17+** (SwiftData و`navigationDestination(item:)`).
 - استُخدمت واجهات PencilKit الحديثة: `PKStrokePath.interpolatedPoints(in:by:)` و`PKStroke.renderBounds`؛ إن ظهر
-  اختلاف في الـ SDK لديك فراجع `CanvasHostView.makeStrokeElement(from:tool:)`.
+  اختلاف في الـ SDK لديك فراجع `CanvasHostView.makeStrokeElement(from:)`.
 - Pdf export يُصدَّر كصفحة واحدة بأبعاد محتوى السبورة (لا ترقيم صفحات).
 - صور PDF المستوردة: الصفحة الأولى فقط.
 - لم يتم اختبار الأداء على جهاز حقيقي من هنا؛ أرقام الكثافة (`limitDensity`) والسحب الجماعي لقطاعات الضغط
