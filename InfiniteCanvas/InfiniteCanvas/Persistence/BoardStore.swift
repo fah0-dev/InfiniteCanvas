@@ -47,23 +47,37 @@ final class BoardStore {
         }
     }
 
-    /// Encodes on the caller's thread and writes on the I/O queue so autosaves never stall drawing.
-    func saveDocument(_ document: BoardDocument, id: UUID) {
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        let url = documentURL(for: id)
-        ioQueue.async {
-            try? data.write(to: url, options: .atomic)
+    /// Reads a board without blocking the interface. Waits for saves of the board still in progress.
+    func openDocument(id: UUID) async -> BoardDocument {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { continuation.resume(returning: self.loadDocument(id: id)) }
         }
+    }
+
+    /// Encodes and writes on the I/O queue so autosaves never stall drawing. Returns once written.
+    func saveDocument(_ document: BoardDocument, id: UUID) async {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                self.write(document, id: id)
+                continuation.resume()
+            }
+        }
+    }
+
+    private func write(_ document: BoardDocument, id: UUID) {
+        guard let data = try? JSONEncoder().encode(document) else { return }
+        try? data.write(to: documentURL(for: id), options: .atomic)
     }
 
     /// Synchronous variant used when the board is closing. Runs on the same serial queue as
     /// `saveDocument` so an earlier queued autosave can never land after the final state.
     func saveDocumentImmediately(_ document: BoardDocument, id: UUID) {
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        let url = documentURL(for: id)
-        ioQueue.sync {
-            try? data.write(to: url, options: .atomic)
-        }
+        ioQueue.sync { write(document, id: id) }
+    }
+
+    /// Returns once every save that was started has reached the disk.
+    func finishSaving() {
+        ioQueue.sync {}
     }
 
     func deleteDocument(id: UUID) {
@@ -93,6 +107,7 @@ final class BoardStore {
             return nil
         }
         if let previousName, previousName != name {
+            ThumbnailCache.shared.remove(previousName)
             let previousURL = thumbnailsDirectory.appendingPathComponent(previousName)
             ioQueue.async {
                 try? FileManager.default.removeItem(at: previousURL)
@@ -151,6 +166,10 @@ final class ThumbnailCache {
     static let shared = ThumbnailCache()
 
     private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 60
+    }
 
     func image(for name: String) -> UIImage? {
         cache.object(forKey: name as NSString)

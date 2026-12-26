@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PropertiesPanel: View {
     let engine: CanvasEngine
+    let startInsets: EdgeInsets
     let onTranslate: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     /// The selection as it was when a size drag began, and the scale the slider is at.
@@ -45,14 +46,18 @@ struct PropertiesPanel: View {
     }
 
     var body: some View {
-        FloatingPanel(title: selected.count == 1 ? "Selection" : "\(selected.count) selected") {
-            VStack(alignment: .leading, spacing: 14) {
+        FloatingPanel(
+            id: "selection",
+            title: selected.count == 1 ? "Selection" : "\(selected.count) selected",
+            startInsets: startInsets
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
                 sizeSection
 
                 ColorSection(
-                    title: "Stroke",
                     slot: usesHighlighterWidths ? .highlighter : .ink,
                     selected: currentStrokeColor ?? Palette.ink,
+                    startsFolded: true,
                     onPick: { color in engine.updateSelectionStyle { $0.stroke = color } },
                     onDrag: { color in engine.updateSelectionStyleLive { $0.stroke = color } },
                     onDragging: trackDrag
@@ -61,7 +66,7 @@ struct PropertiesPanel: View {
                 if hasShape {
                     VStack(alignment: .leading, spacing: 8) {
                         sectionLabel("Fill")
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             ForEach(Array(Palette.fillColors.enumerated()), id: \.offset) { _, color in
                                 fillSwatch(color: color, isSelected: currentFill == color) {
                                     engine.updateSelectionStyle { $0.fill = color }
@@ -161,6 +166,10 @@ struct PropertiesPanel: View {
                     }
                 }
             }
+        } badge: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.accent)
         }
     }
 
@@ -239,8 +248,8 @@ struct PropertiesPanel: View {
                         .foregroundStyle(Color.textSecondary)
                 }
             }
-            .frame(width: 24, height: 24)
-            .padding(3)
+            .frame(width: 18, height: 18)
+            .padding(2.5)
             .overlay(Circle().stroke(isSelected ? Color.accent : Color.clear, lineWidth: 2))
             .contentShape(Circle())
         }

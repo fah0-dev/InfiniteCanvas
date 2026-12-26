@@ -62,7 +62,7 @@ struct ElementStyle: Codable, Hashable {
 /// `frame` is the element's unrotated bounding box in world coordinates and its content is stored in
 /// local coordinates from `(0, 0)` to `(frame.width, frame.height)`. `rotation` turns the box around
 /// its center, which keeps moving, resizing and rotating independent from the content itself.
-struct BoardElement: Identifiable, Codable, Equatable {
+struct BoardElement: Identifiable, Equatable {
     var id: UUID
     var kind: ElementKind
     var frame: CGRect
@@ -125,6 +125,77 @@ struct BoardElement: Identifiable, Codable, Equatable {
         switch kind {
         case .rectangle, .ellipse, .triangle, .diamond: return true
         default: return false
+        }
+    }
+}
+
+// MARK: Saving
+
+/// Points are saved as packed 32-bit numbers. Written out as text they made board files several times
+/// larger and slow to save and open. Boards saved before that are still read.
+extension BoardElement: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, frame, rotation, style, text, imageID, groupID, naturalZoom
+        case points
+        case packedPoints
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let points: [InkPoint]
+        if let packed = try values.decodeIfPresent(Data.self, forKey: .packedPoints) {
+            points = Self.unpack(packed)
+        } else {
+            points = try values.decodeIfPresent([InkPoint].self, forKey: .points) ?? []
+        }
+        self.init(
+            id: try values.decode(UUID.self, forKey: .id),
+            kind: try values.decode(ElementKind.self, forKey: .kind),
+            frame: try values.decode(CGRect.self, forKey: .frame),
+            rotation: try values.decode(CGFloat.self, forKey: .rotation),
+            style: try values.decode(ElementStyle.self, forKey: .style),
+            points: points,
+            text: try values.decode(String.self, forKey: .text),
+            imageID: try values.decodeIfPresent(UUID.self, forKey: .imageID),
+            groupID: try values.decodeIfPresent(UUID.self, forKey: .groupID),
+            naturalZoom: try values.decodeIfPresent(CGFloat.self, forKey: .naturalZoom)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(frame, forKey: .frame)
+        try values.encode(rotation, forKey: .rotation)
+        try values.encode(style, forKey: .style)
+        try values.encode(text, forKey: .text)
+        try values.encodeIfPresent(imageID, forKey: .imageID)
+        try values.encodeIfPresent(groupID, forKey: .groupID)
+        try values.encodeIfPresent(naturalZoom, forKey: .naturalZoom)
+        try values.encode(Self.pack(points), forKey: .packedPoints)
+    }
+
+    private static func pack(_ points: [InkPoint]) -> Data {
+        var numbers: [Float] = []
+        numbers.reserveCapacity(points.count * 3)
+        for point in points {
+            numbers.append(Float(point.x))
+            numbers.append(Float(point.y))
+            numbers.append(Float(point.pressure))
+        }
+        return numbers.withUnsafeBytes { Data($0) }
+    }
+
+    private static func unpack(_ data: Data) -> [InkPoint] {
+        var numbers = [Float](repeating: 0, count: data.count / MemoryLayout<Float>.size)
+        _ = numbers.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+        return stride(from: 0, to: numbers.count - 2, by: 3).map { index in
+            InkPoint(
+                x: CGFloat(numbers[index]),
+                y: CGFloat(numbers[index + 1]),
+                pressure: CGFloat(numbers[index + 2])
+            )
         }
     }
 }

@@ -30,9 +30,7 @@ struct ZoomControls: View {
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 4)
-        .background(Color.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.panelBorder, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 5)
+        .floatingCard(cornerRadius: 16)
     }
 
     private func zoomButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {

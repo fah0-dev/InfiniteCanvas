@@ -3,25 +3,24 @@ import SwiftUI
 struct FloatingToolbar: View {
     let engine: CanvasEngine
     let onPickImage: () -> Void
-    @AppStorage(DockPosition.toolbarKey) private var dock: DockPosition = .bottomCenter
+    @AppStorage(ToolbarEdge.key) private var edge: ToolbarEdge = .bottom
 
     var body: some View {
-        // The full bar when it fits, otherwise (Split View) a bar that scrolls sideways.
-        ViewThatFits(in: .horizontal) {
+        // The full bar when it fits, otherwise (Split View, small iPads) a bar that scrolls.
+        ViewThatFits(in: edge.isColumn ? .vertical : .horizontal) {
             tools
-            ScrollView(.horizontal, showsIndicators: false) { tools }
+            ScrollView(edge.isColumn ? .vertical : .horizontal, showsIndicators: false) { tools }
         }
-        .background(Color.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.panelBorder, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.12), radius: 20, x: 0, y: 8)
-        .fixedSize(horizontal: false, vertical: true)
+        .fixedSize(horizontal: edge.isColumn, vertical: !edge.isColumn)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .floatingCard(cornerRadius: 22)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("floatingToolbar")
     }
 
     private var tools: some View {
-        HStack(spacing: 4) {
+        let layout = edge.isColumn ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
             ForEach(BoardTool.paletteTools) { tool in
                 toolButton(tool)
                 if tool == .eraser || tool == .diamond {
@@ -30,10 +29,28 @@ struct FloatingToolbar: View {
             }
             toolButton(.image, isActive: false, action: onPickImage)
             divider
-            DockMenu(title: "Move toolbar", position: $dock, size: CGSize(width: 34, height: 42))
+            moveMenu
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(edge.isColumn ? 6 : 8)
+    }
+
+    private var buttonSize: CGFloat { edge.isColumn ? 38 : 42 }
+
+    private var moveMenu: some View {
+        Menu {
+            Picker("Move toolbar", selection: $edge) {
+                ForEach(ToolbarEdge.allCases) { option in
+                    Label(option.title, systemImage: option.symbolName).tag(option)
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.textSecondary)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Move toolbar")
     }
 
     private func toolButton(_ tool: BoardTool, isActive: Bool? = nil, action: (() -> Void)? = nil) -> some View {
@@ -48,7 +65,7 @@ struct FloatingToolbar: View {
             Image(systemName: tool.symbolName)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(active ? Color.accent : Color.textPrimary)
-                .frame(width: 42, height: 42)
+                .frame(width: buttonSize, height: buttonSize)
                 .background(active ? Color.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
@@ -60,7 +77,7 @@ struct FloatingToolbar: View {
     private var divider: some View {
         Rectangle()
             .fill(Color.panelBorder)
-            .frame(width: 1, height: 26)
-            .padding(.horizontal, 4)
+            .frame(width: edge.isColumn ? 24 : 1, height: edge.isColumn ? 1 : 24)
+            .padding(edge.isColumn ? .vertical : .horizontal, 3)
     }
 }

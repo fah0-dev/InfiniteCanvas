@@ -7,7 +7,8 @@ final class ImageStore {
     private let cache = NSCache<NSString, UIImage>()
 
     private init() {
-        cache.countLimit = 80
+        // Decoded images are large; keep about a screenful of them and reload the rest from disk.
+        cache.totalCostLimit = 192 * 1024 * 1024
     }
 
     func image(for id: UUID) -> UIImage? {
@@ -16,13 +17,16 @@ final class ImageStore {
             return cached
         }
         let url = BoardStore.shared.imageURL(for: id)
-        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-        cache.setObject(image, forKey: key)
+        guard let file = UIImage(contentsOfFile: url.path) else { return nil }
+        // Decode once now instead of again on every repaint.
+        let image = file.preparingForDisplay() ?? file
+        store(image, for: id)
         return image
     }
 
     func store(_ image: UIImage, for id: UUID) {
-        cache.setObject(image, forKey: id.uuidString as NSString)
+        let pixels = image.size.width * image.scale * image.size.height * image.scale
+        cache.setObject(image, forKey: id.uuidString as NSString, cost: Int(pixels) * 4)
     }
 
     func remove(_ id: UUID) {
