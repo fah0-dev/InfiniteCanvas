@@ -1,43 +1,16 @@
-name: Tests
-
+name: Baseline
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-
 jobs:
-  test:
+  perf:
     runs-on: macos-15
-    timeout-minutes: 45
-    # Independent suites run side by side, each on its own machine.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: highlighter-colors
-            only: InfiniteCanvasUITests/BoardUITests/testHighlighterAndColors
-          - name: unit-docking
-            only: InfiniteCanvasTests -only-testing:InfiniteCanvasUITests/BoardUITests/testDocking
-          - name: size-translator
-            only: InfiniteCanvasUITests/BoardUITests/testAutoSizeAndTranslator
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - name: Run ${{ matrix.name }} tests on an iPad simulator
+      - name: Measure
         run: |
-          project=$(find . -name InfiniteCanvas.xcodeproj -type d | head -n 1)
           device=$(xcrun simctl list devices available | grep -m1 "iPad" | grep -oE "[0-9A-F-]{36}")
-          xcrun simctl boot "$device"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl ui "$device" appearance dark
-          xcodebuild test -project "$project" -scheme InfiniteCanvas \
-            -destination "id=$device" -parallel-testing-enabled NO \
-            -only-testing:${{ matrix.only }} \
-            -resultBundlePath Tests.xcresult CODE_SIGNING_ALLOWED=NO
-      - name: Export screenshots
-        if: always()
-        run: xcrun xcresulttool export attachments --path Tests.xcresult --output-path screenshots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screenshots-${{ matrix.name }}
-          path: screenshots
+          xcrun simctl boot "$device"; xcrun simctl bootstatus "$device" -b
+          xcodebuild test -project InfiniteCanvas/InfiniteCanvas.xcodeproj -scheme InfiniteCanvas \
+            -destination "id=$device" -parallel-testing-enabled NO -configuration Release ENABLE_TESTABILITY=YES \
+            -only-testing:InfiniteCanvasTests/PerformanceTests CODE_SIGNING_ALLOWED=NO

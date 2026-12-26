@@ -45,6 +45,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     private var lastPanLocation: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1
     private var isExtractingPencilStroke = false
+    private var gestureStarted = false
 
     private var isDark: Bool { traitCollection.userInterfaceStyle == .dark }
 
@@ -522,6 +523,12 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
                 finishLiveStroke()
             }
         }
+    }
+
+    func eraseStep(at world: CGPoint) {
+        if gestureStarted == false { engine.beginGestureEdit(); gestureStarted = true }
+        erase(at: world)
+        surface.setNeedsDisplay()
     }
 
     private func erase(at world: CGPoint) {
