@@ -99,22 +99,23 @@ final class BoardStore: @unchecked Sendable {
     // MARK: Thumbnails
 
     func saveThumbnail(_ image: UIImage, for id: UUID, previousName: String?) -> String? {
-        guard let data = image.pngData() else { return nil }
         let name = "\(id.uuidString)-\(Int(Date().timeIntervalSince1970)).png"
         let url = thumbnailsDirectory.appendingPathComponent(name)
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            return nil
-        }
+        ThumbnailCache.shared.insert(image, for: name)
         if let previousName, previousName != name {
             ThumbnailCache.shared.remove(previousName)
-            let previousURL = thumbnailsDirectory.appendingPathComponent(previousName)
-            ioQueue.async {
+        }
+        let previousURL = (previousName != nil && previousName != name)
+            ? thumbnailsDirectory.appendingPathComponent(previousName!)
+            : nil
+        ioQueue.async {
+            if let data = image.pngData() {
+                try? data.write(to: url, options: .atomic)
+            }
+            if let previousURL {
                 try? FileManager.default.removeItem(at: previousURL)
             }
         }
-        ThumbnailCache.shared.insert(image, for: name)
         return name
     }
 

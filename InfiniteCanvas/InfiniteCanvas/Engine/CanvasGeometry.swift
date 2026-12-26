@@ -93,28 +93,78 @@ enum CanvasGeometry {
 
     // MARK: Hit testing
 
-    static func distanceToSegment(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
-        let ab = CGPoint(x: b.x - a.x, y: b.y - a.y)
-        let ap = CGPoint(x: point.x - a.x, y: point.y - a.y)
-        let lengthSquared = ab.x * ab.x + ab.y * ab.y
+    static func distanceSquaredToSegment(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let abX = b.x - a.x
+        let abY = b.y - a.y
+        let apX = point.x - a.x
+        let apY = point.y - a.y
+        let lengthSquared = abX * abX + abY * abY
         if lengthSquared < 0.0001 {
-            return hypot(ap.x, ap.y)
+            return apX * apX + apY * apY
         }
-        var t = (ap.x * ab.x + ap.y * ab.y) / lengthSquared
-        t = min(max(t, 0), 1)
-        let closest = CGPoint(x: a.x + ab.x * t, y: a.y + ab.y * t)
-        return hypot(point.x - closest.x, point.y - closest.y)
+        let t = min(max((apX * abX + apY * abY) / lengthSquared, 0), 1)
+        let dx = point.x - (a.x + abX * t)
+        let dy = point.y - (a.y + abY * t)
+        return dx * dx + dy * dy
+    }
+
+    static func distanceToSegment(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        sqrt(distanceSquaredToSegment(point, a, b))
+    }
+
+    /// Shortest squared distance between two line segments `p1-p2` and `q1-q2`.
+    static func segmentsDistanceSquared(
+        _ p1: CGPoint,
+        _ p2: CGPoint,
+        _ q1: CGPoint,
+        _ q2: CGPoint
+    ) -> CGFloat {
+        if segmentsProperlyIntersect(p1, p2, q1, q2) { return 0 }
+        return min(
+            min(distanceSquaredToSegment(p1, q1, q2), distanceSquaredToSegment(p2, q1, q2)),
+            min(distanceSquaredToSegment(q1, p1, p2), distanceSquaredToSegment(q2, p1, p2))
+        )
+    }
+
+    private static func segmentsProperlyIntersect(
+        _ p1: CGPoint,
+        _ p2: CGPoint,
+        _ q1: CGPoint,
+        _ q2: CGPoint
+    ) -> Bool {
+        func cross(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> CGFloat {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        }
+        let d1 = cross(q1, q2, p1)
+        let d2 = cross(q1, q2, p2)
+        let d3 = cross(p1, p2, q1)
+        let d4 = cross(p1, p2, q2)
+        return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0))
+            && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
     }
 
     /// Whether a point is within `distance` of a line through `points`.
     static func isPoint(_ point: CGPoint, within distance: CGFloat, of points: [InkPoint]) -> Bool {
         guard let first = points.first else { return false }
+        let limit = distance * distance
         if points.count == 1 {
-            return hypot(point.x - first.x, point.y - first.y) <= distance
+            let dx = point.x - first.x
+            let dy = point.y - first.y
+            return dx * dx + dy * dy <= limit
         }
-        for index in 1..<points.count
-        where distanceToSegment(point, points[index - 1].point, points[index].point) <= distance {
-            return true
+        let minX = point.x - distance
+        let maxX = point.x + distance
+        let minY = point.y - distance
+        let maxY = point.y + distance
+        for index in 1..<points.count {
+            let a = points[index - 1]
+            let b = points[index]
+            if max(a.x, b.x) < minX || min(a.x, b.x) > maxX || max(a.y, b.y) < minY || min(a.y, b.y) > maxY {
+                continue
+            }
+            if distanceSquaredToSegment(point, a.point, b.point) <= limit {
+                return true
+            }
         }
         return false
     }
@@ -222,29 +272,124 @@ enum CanvasGeometry {
         return nil
     }
 
-    /// The topmost elements under a pointer moving from one place to another.
+    /// Every element touched by a pointer moving from `start` to `end`, evaluated in a single pass
+    /// with segment-to-segment distance instead of stepped point sampling.
     static func elementsTouched(
         from start: CGPoint,
         to end: CGPoint,
         elements: [BoardElement],
         tolerance: CGFloat
     ) -> [BoardElement] {
-        guard tolerance > 0 else { return [] }
-        let sweep = normalizedRect(start, end).insetBy(dx: -tolerance, dy: -tolerance)
-        var candidates = Array(elements.reversed().filter { element in
-            let margin = element.style.strokeWidth / 2
-            return boundingBox(of: element).insetBy(dx: -margin, dy: -margin).intersects(sweep)
-        })
+        guard tolerance > 0, tolerance.isFinite,
+              start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite else {
+            return []
+        }
+        let sweep = CGRect(
+            x: min(start.x, end.x) - tolerance,
+            y: min(start.y, end.y) - tolerance,
+            width: abs(end.x - start.x) + tolerance * 2,
+            height: abs(end.y - start.y) + tolerance * 2
+        )
         var touched: [BoardElement] = []
-        let steps = min(max(Int((hypot(end.x - start.x, end.y - start.y) / tolerance).rounded(.up)), 1), 64)
-        for step in 1...steps where !candidates.isEmpty {
-            let t = CGFloat(step) / CGFloat(steps)
-            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-            if let index = candidates.firstIndex(where: { hitTest(point, element: $0, tolerance: tolerance) }) {
-                touched.append(candidates.remove(at: index))
+        for element in elements.reversed() {
+            let margin = element.style.strokeWidth * 0.5
+            guard boundingBox(of: element).insetBy(dx: -margin, dy: -margin).intersects(sweep) else {
+                continue
+            }
+            if segmentTouchesElement(from: start, to: end, element: element, tolerance: tolerance) {
+                touched.append(element)
             }
         }
         return touched
+    }
+
+    private static func segmentTouchesElement(
+        from worldStart: CGPoint,
+        to worldEnd: CGPoint,
+        element: BoardElement,
+        tolerance: CGFloat
+    ) -> Bool {
+        if worldStart == worldEnd {
+            return hitTest(worldStart, element: element, tolerance: tolerance)
+        }
+        let a = localPoint(fromWorld: worldStart, in: element)
+        let b = localPoint(fromWorld: worldEnd, in: element)
+        let box = CGRect(origin: .zero, size: element.frame.size)
+
+        switch element.kind {
+        case .stroke:
+            let halfStroke = element.style.isHighlighter
+                ? element.style.strokeWidth * 0.45
+                : element.style.strokeWidth * 0.5
+            let threshold = max(halfStroke, tolerance)
+            let localSweep = CGRect(
+                x: min(a.x, b.x) - threshold,
+                y: min(a.y, b.y) - threshold,
+                width: abs(b.x - a.x) + threshold * 2,
+                height: abs(b.y - a.y) + threshold * 2
+            )
+            guard box.insetBy(dx: -threshold, dy: -threshold).intersects(localSweep) else { return false }
+            let points = element.points
+            guard let first = points.first else { return false }
+            let limit = threshold * threshold
+            if points.count == 1 {
+                return distanceSquaredToSegment(first.point, a, b) <= limit
+            }
+            for index in 1..<points.count {
+                let p0 = points[index - 1]
+                let p1 = points[index]
+                if max(p0.x, p1.x) < localSweep.minX || min(p0.x, p1.x) > localSweep.maxX
+                    || max(p0.y, p1.y) < localSweep.minY || min(p0.y, p1.y) > localSweep.maxY {
+                    continue
+                }
+                if segmentsDistanceSquared(a, b, p0.point, p1.point) <= limit {
+                    return true
+                }
+            }
+            return false
+
+        case .line, .arrow:
+            guard element.points.count >= 2 else { return false }
+            let threshold = element.style.strokeWidth * 0.5 + tolerance
+            return segmentsDistanceSquared(a, b, element.points[0].point, element.points[1].point) <= threshold * threshold
+
+        case .text, .image:
+            let expanded = box.insetBy(dx: -tolerance, dy: -tolerance)
+            if expanded.contains(a) || expanded.contains(b) { return true }
+            let corners = [
+                CGPoint(x: expanded.minX, y: expanded.minY),
+                CGPoint(x: expanded.maxX, y: expanded.minY),
+                CGPoint(x: expanded.maxX, y: expanded.maxY),
+                CGPoint(x: expanded.minX, y: expanded.maxY),
+            ]
+            for index in corners.indices {
+                if segmentsProperlyIntersect(a, b, corners[index], corners[(index + 1) % 4]) { return true }
+            }
+            return false
+
+        case .rectangle, .ellipse, .triangle, .diamond:
+            let threshold = element.style.strokeWidth * 0.5 + tolerance
+            guard box.insetBy(dx: -threshold, dy: -threshold).intersects(
+                CGRect(
+                    x: min(a.x, b.x) - threshold,
+                    y: min(a.y, b.y) - threshold,
+                    width: abs(b.x - a.x) + threshold * 2,
+                    height: abs(b.y - a.y) + threshold * 2
+                )
+            ) else { return false }
+            if hitTestShape(a, kind: element.kind, size: box.size, isFilled: element.style.fill != nil, threshold: threshold)
+                || hitTestShape(b, kind: element.kind, size: box.size, isFilled: element.style.fill != nil, threshold: threshold) {
+                return true
+            }
+            let vertices = shapeOutlineVertices(kind: element.kind, size: box.size)
+            let limit = threshold * threshold
+            for index in vertices.indices {
+                if segmentsDistanceSquared(a, b, vertices[index], vertices[(index + 1) % vertices.count]) <= limit {
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     // MARK: Selection handles

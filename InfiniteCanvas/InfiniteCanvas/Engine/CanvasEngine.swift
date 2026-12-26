@@ -12,9 +12,13 @@ final class CanvasEngine {
 
     // MARK: Document
 
-    var elements: [BoardElement] = []
+    var elements: [BoardElement] = [] {
+        didSet { elementsRevision &+= 1 }
+    }
     var camera = Camera()
     var gridEnabled = false
+    /// Monotonic counter incremented on every `elements` mutation so the surface can skip diffing in O(1).
+    @ObservationIgnored private(set) var elementsRevision: UInt64 = 0
 
     // MARK: Tool and style state
 
@@ -191,6 +195,7 @@ final class CanvasEngine {
 
     func undo() {
         if editingTextID != nil { commitTextEditing() }
+        if gestureSnapshot != nil { commitGestureEdit() }
         guard let snapshot = undoStack.popLast() else { return }
         redoStack.append(elements)
         elements = snapshot
@@ -200,6 +205,7 @@ final class CanvasEngine {
 
     func redo() {
         if editingTextID != nil { commitTextEditing() }
+        if gestureSnapshot != nil { commitGestureEdit() }
         guard let snapshot = redoStack.popLast() else { return }
         undoStack.append(elements)
         elements = snapshot
@@ -226,8 +232,13 @@ final class CanvasEngine {
 
     func removeElements(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        elements.removeAll { ids.contains($0.id) }
-        pruneSelection()
+        var removedGroupedItem = false
+        elements.removeAll { element in
+            guard ids.contains(element.id) else { return false }
+            if element.groupID != nil { removedGroupedItem = true }
+            return true
+        }
+        pruneSelection(checkGroups: removedGroupedItem)
         markDirty()
     }
 
@@ -260,8 +271,11 @@ final class CanvasEngine {
         Set(selectedElements.map(\.kind))
     }
 
-    func pruneSelection() {
-        pruneSingleElementGroups()
+    func pruneSelection(checkGroups: Bool = true) {
+        if checkGroups {
+            pruneSingleElementGroups()
+        }
+        guard !selection.isEmpty || editingTextID != nil else { return }
         let valid = Set(elements.map(\.id))
         if !selection.isSubset(of: valid) {
             selection = selection.intersection(valid)
@@ -331,6 +345,7 @@ final class CanvasEngine {
 
     func setTool(_ tool: BoardTool) {
         if editingTextID != nil { commitTextEditing() }
+        if gestureSnapshot != nil { commitGestureEdit() }
         activeTool = tool
         if tool != .selection {
             selection = []

@@ -38,8 +38,20 @@ enum BoardRenderer {
 
     /// Room for everything an element paints outside its frame: half its stroke and arrow heads.
     static func paintedBounds(of element: BoardElement) -> CGRect {
-        let margin = element.style.strokeWidth * 3 + 16
+        let margin = element.kind == .arrow
+            ? element.style.strokeWidth * 3 + 16
+            : element.style.strokeWidth * 0.75 + 4
         return CanvasGeometry.boundingBox(of: element).insetBy(dx: -margin, dy: -margin)
+    }
+
+    private static func clippedLayerArea(_ worldArea: CGRect, options: RenderOptions) -> CGRect? {
+        let rect = options.visibleRect.map { worldArea.intersection($0) } ?? worldArea
+        guard !rect.isNull, !rect.isEmpty,
+              rect.minX.isFinite, rect.minY.isFinite,
+              rect.width.isFinite, rect.height.isFinite else {
+            return nil
+        }
+        return rect
     }
 
     private static func isVisible(_ element: BoardElement, options: RenderOptions) -> Bool {
@@ -57,16 +69,58 @@ enum BoardRenderer {
 
     /// Paints passes of one marker as a single sheet of translucent ink: they are drawn opaque into a
     /// layer and only the finished layer is blended, so going over the same spot again never builds up.
+    /// Disjoint non-overlapping clusters are drawn separately so distant highlights never allocate a
+    /// giant offscreen transparency buffer between them.
     private static func drawHighlighter(_ passes: [BoardElement], in context: CGContext, options: RenderOptions) {
-        guard let first = passes.first else { return }
-        let area = passes.dropFirst().reduce(paintedBounds(of: first)) { $0.union(paintedBounds(of: $1)) }
+        guard !passes.isEmpty else { return }
+        for cluster in highlighterClusters(passes) {
+            drawHighlighterCluster(cluster.passes, area: cluster.area, in: context, options: options)
+        }
+    }
+
+    private static func highlighterClusters(_ passes: [BoardElement]) -> [(passes: [BoardElement], area: CGRect)] {
+        var clusters: [(passes: [BoardElement], area: CGRect)] = []
+        for pass in passes {
+            let bounds = paintedBounds(of: pass)
+            if let index = clusters.firstIndex(where: { $0.area.intersects(bounds) }) {
+                clusters[index].passes.append(pass)
+                clusters[index].area = clusters[index].area.union(bounds)
+            } else {
+                clusters.append(([pass], bounds))
+            }
+        }
+        // Merge any two clusters bridged together by a later pass.
+        var merged = true
+        while merged && clusters.count > 1 {
+            merged = false
+            outer: for i in 0..<clusters.count {
+                for j in (i + 1)..<clusters.count where clusters[i].area.intersects(clusters[j].area) {
+                    clusters[i].passes.append(contentsOf: clusters[j].passes)
+                    clusters[i].area = clusters[i].area.union(clusters[j].area)
+                    clusters.remove(at: j)
+                    merged = true
+                    break outer
+                }
+            }
+        }
+        return clusters
+    }
+
+    private static func drawHighlighterCluster(
+        _ passes: [BoardElement],
+        area: CGRect,
+        in context: CGContext,
+        options: RenderOptions
+    ) {
+        guard let first = passes.first,
+              let layerArea = clippedLayerArea(area, options: options) else { return }
         let color = resolved(first.style.stroke, isDark: options.isDark).cgColor
 
         context.saveGState()
         // Marker ink multiplies into light paper and glows softly over dark paper.
         context.setBlendMode(options.isDark ? .screen : .multiply)
         context.setAlpha(CGFloat(first.style.opacity) * (options.isDark ? 0.35 : 0.55))
-        context.beginTransparencyLayer(in: area, auxiliaryInfo: nil)
+        context.beginTransparencyLayer(in: layerArea, auxiliaryInfo: nil)
         for pass in passes {
             context.saveGState()
             applyTransform(of: pass, to: context)
@@ -100,9 +154,13 @@ enum BoardRenderer {
         context.saveGState()
         context.setAlpha(CGFloat(element.style.opacity))
         // Blend translucent elements as a whole so their overlapping pieces do not show.
-        let needsLayer = element.style.opacity < 1
-        if needsLayer {
-            context.beginTransparencyLayer(in: paintedBounds(of: element), auxiliaryInfo: nil)
+        let layerArea = element.style.opacity < 1 ? clippedLayerArea(paintedBounds(of: element), options: options) : nil
+        if element.style.opacity < 1, layerArea == nil {
+            context.restoreGState()
+            return
+        }
+        if let layerArea {
+            context.beginTransparencyLayer(in: layerArea, auxiliaryInfo: nil)
         }
         applyTransform(of: element, to: context)
 
@@ -118,7 +176,7 @@ enum BoardRenderer {
         case .image:
             drawImage(element, in: context)
         }
-        if needsLayer {
+        if layerArea != nil {
             context.endTransparencyLayer()
         }
         context.restoreGState()

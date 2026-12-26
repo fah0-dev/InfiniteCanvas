@@ -4,33 +4,39 @@ import Foundation
 /// Tidies handwriting without recognizing it, so it works the same for Arabic and English: it removes
 /// hand jitter, evens out the line weight and can straighten a slanted line of writing.
 enum HandwritingEnhancer {
+    private static let maxResampledPoints: CGFloat = 1500
+
     /// Smooths one pen stroke. `unit` is the world length of one screen point at the zoom the stroke
     /// was written at, which keeps the strength the same whatever the zoom was.
     static func smoothed(_ element: BoardElement, unit: CGFloat) -> BoardElement {
-        guard element.isPenStroke, element.points.count > 3, unit > 0 else { return element }
-        let source = element.points.map { point in
-            InkPoint(CanvasGeometry.worldPoint(fromLocal: point.point, in: element), pressure: point.pressure)
+        guard element.isPenStroke, element.points.count > 3, unit.isFinite, unit > 0 else { return element }
+        var source: [InkPoint] = []
+        source.reserveCapacity(element.points.count)
+        for point in element.points {
+            let world = CanvasGeometry.worldPoint(fromLocal: point.point, in: element)
+            guard world.x.isFinite, world.y.isFinite, point.pressure.isFinite else { return element }
+            source.append(InkPoint(world, pressure: point.pressure))
         }
         let length = zip(source, source.dropFirst()).reduce(CGFloat(0)) { total, pair in
             total + hypot(pair.1.x - pair.0.x, pair.1.y - pair.0.y)
         }
         // Dots (nuqat, the dot of an "i") are left alone.
-        guard length > 6 * unit else { return element }
+        guard length.isFinite, length > 6 * unit else { return element }
 
         // The sample spacing sets the smoothing strength: it follows the height of the writing so the
         // small teeth of letters like seen survive in small writing.
         let letterSize = min(element.frame.width, element.frame.height) / unit
-        let spacing = max(min(max(letterSize * 0.03, 0.9), 2.6) * unit, length / 2500)
+        let spacing = max(min(max(letterSize * 0.03, 0.9), 2.6) * unit, length / Self.maxResampledPoints)
         var points = resampled(source, spacing: spacing, length: length)
         guard points.count > 4 else { return element }
 
-        // Taubin smoothing: a shrink step then a slightly larger inflate step removes the jitter but
-        // keeps loops and letter heights at their original size.
+        // Taubin smoothing using a single reusable scratch buffer instead of 20 array allocations.
+        var scratch = points
         for _ in 0..<10 {
-            relax(&points, by: 0.5)
-            relax(&points, by: -0.53)
+            relax(from: points, into: &scratch, by: 0.5)
+            relax(from: scratch, into: &points, by: -0.53)
         }
-        evenPressure(&points)
+        evenPressure(&points, scratch: &scratch)
 
         guard var result = CanvasGeometry.strokeElement(
             worldPoints: points.map { (point: $0.point, pressure: $0.pressure) },
@@ -92,15 +98,21 @@ enum HandwritingEnhancer {
     // MARK: Steps
 
     private static func resampled(_ points: [InkPoint], spacing: CGFloat, length: CGFloat) -> [InkPoint] {
-        guard let first = points.first, let last = points.last, spacing > 0 else { return points }
-        // Fit a whole number of steps so the last sample lands on the end of the stroke.
-        let step = length / max((length / spacing).rounded(), 1)
+        guard let first = points.first, let last = points.last,
+              spacing.isFinite, spacing > 0, length.isFinite, length > 0 else { return points }
+        let countEstimate = min(max((length / spacing).rounded(), 1), Self.maxResampledPoints)
+        let step = length / countEstimate
+        guard step.isFinite, step > 0.0001 else { return points }
+
+        let hardLimit = Int(Self.maxResampledPoints) + 8
         var result = [first]
+        result.reserveCapacity(min(Int(countEstimate) + 2, hardLimit))
         var previous = first
         var untilNext = step
         for point in points.dropFirst() {
             var gap = hypot(point.x - previous.x, point.y - previous.y)
-            while gap >= untilNext, gap > 0 {
+            guard gap.isFinite else { continue }
+            while gap >= untilNext, gap > 0, result.count < hardLimit {
                 let t = untilNext / gap
                 previous = InkPoint(
                     x: previous.x + (point.x - previous.x) * t,
@@ -111,6 +123,7 @@ enum HandwritingEnhancer {
                 gap -= untilNext
                 untilNext = step
             }
+            if result.count >= hardLimit { break }
             untilNext -= gap
             previous = point
         }
@@ -122,22 +135,33 @@ enum HandwritingEnhancer {
         return result
     }
 
-    private static func relax(_ points: inout [InkPoint], by weight: CGFloat) {
-        let old = points
-        for index in 1..<(old.count - 1) {
-            let middleX = (old[index - 1].x + old[index + 1].x) / 2
-            let middleY = (old[index - 1].y + old[index + 1].y) / 2
-            points[index].x = old[index].x + (middleX - old[index].x) * weight
-            points[index].y = old[index].y + (middleY - old[index].y) * weight
+    private static func relax(from source: [InkPoint], into destination: inout [InkPoint], by weight: CGFloat) {
+        destination[0] = source[0]
+        let lastIndex = source.count - 1
+        destination[lastIndex] = source[lastIndex]
+        if lastIndex >= 2 {
+            for index in 1..<lastIndex {
+                let middleX = (source[index - 1].x + source[index + 1].x) * 0.5
+                let middleY = (source[index - 1].y + source[index + 1].y) * 0.5
+                destination[index].x = source[index].x + (middleX - source[index].x) * weight
+                destination[index].y = source[index].y + (middleY - source[index].y) * weight
+                destination[index].pressure = source[index].pressure
+            }
         }
     }
 
-    private static func evenPressure(_ points: inout [InkPoint]) {
-        let old = points.map(\.pressure)
-        let mean = old.reduce(0, +) / CGFloat(old.count)
+    private static func evenPressure(_ points: inout [InkPoint], scratch: inout [InkPoint]) {
+        for index in points.indices { scratch[index].pressure = points[index].pressure }
+        var total: CGFloat = 0
+        for item in scratch { total += item.pressure }
+        let mean = total / CGFloat(scratch.count)
+        let last = scratch.count - 1
         for index in points.indices {
-            let window = old[max(index - 4, 0)...min(index + 4, old.count - 1)]
-            let local = window.reduce(0, +) / CGFloat(window.count)
+            let lo = max(index - 4, 0)
+            let hi = min(index + 4, last)
+            var sum: CGFloat = 0
+            for k in lo...hi { sum += scratch[k].pressure }
+            let local = sum / CGFloat(hi - lo + 1)
             points[index].pressure = mean + (local - mean) * 0.6
         }
     }

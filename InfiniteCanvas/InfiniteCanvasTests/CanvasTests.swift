@@ -375,4 +375,66 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(live.points[0].pressure, 0.5, accuracy: 0.001)
         XCTAssertEqual(live.points[1].pressure, 1.1, accuracy: 0.001)
     }
+
+    func testWriteThenRapidEraseStressDoesNotStallOrMissCrossingStrokes() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.enhancesHandwriting = true
+        let initialRevision = engine.elementsRevision
+
+        // Simulate writing 120 dense strokes interleaved with distant highlighter passes.
+        for index in 0..<120 {
+            if index % 15 == 0 {
+                let offset = CGFloat(index) * 400
+                let marker = highlight(from: CGPoint(x: offset, y: offset), to: CGPoint(x: offset + 120, y: offset))
+                engine.addStrokeElement(marker)
+            } else {
+                var stroke = wave(amplitude: 12, wavelength: 28, jitter: 0.6)
+                stroke.frame.origin = CGPoint(x: CGFloat(index % 12) * 55, y: CGFloat(index / 12) * 42)
+                engine.addStrokeElement(stroke)
+            }
+        }
+        XCTAssertEqual(engine.elements.count, 120)
+        XCTAssertGreaterThan(engine.elementsRevision, initialRevision)
+
+        // Render a small visible tile at maximum 8x zoom over distant highlighters to ensure
+        // transparency layers clip strictly to `visibleRect` rather than spanning thousands of units.
+        var pixelBuffer = [UInt8](repeating: 0, count: 64 * 64 * 4)
+        let context = CGContext(
+            data: &pixelBuffer, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.scaleBy(x: 8, y: 8)
+        BoardRenderer.draw(
+            elements: engine.elements,
+            in: context,
+            options: RenderOptions(isDark: true, visibleRect: CGRect(x: 0, y: 0, width: 8, height: 8), detail: 8)
+        )
+
+        // Rapidly sweep the eraser back and forth across all dense rows as one gesture.
+        engine.beginGestureEdit()
+        for row in 0..<10 {
+            let y = CGFloat(row) * 42 + 15
+            engine.erase(from: CGPoint(x: -20, y: y), to: CGPoint(x: 1000, y: y))
+        }
+        engine.commitGestureEdit()
+        XCTAssertLessThan(engine.elements.count, 20)
+
+        engine.undo()
+        XCTAssertEqual(engine.elements.count, 120)
+    }
+
+    func testDegenerateAndDuplicatePointStrokesNeverHangEnhancer() {
+        let stationary = (0..<20).map { _ in (point: CGPoint(x: 42, y: 99), pressure: CGFloat(0.8)) }
+        let dot = CanvasGeometry.strokeElement(worldPoints: stationary, style: .pen(color: Palette.ink, width: 4))!
+        let smoothedDot = HandwritingEnhancer.smoothed(dot, unit: 1)
+        XCTAssertFalse(smoothedDot.points.isEmpty)
+
+        let huge = CanvasGeometry.strokeElement(
+            worldPoints: [(CGPoint(x: 0, y: 0), 1), (CGPoint(x: 50_000, y: 0), 1), (CGPoint(x: 100_000, y: 5), 1), (CGPoint(x: 150_000, y: 0), 1)],
+            style: .pen(color: Palette.ink, width: 4)
+        )!
+        let smoothedHuge = HandwritingEnhancer.smoothed(huge, unit: 0.125)
+        XCTAssertLessThanOrEqual(smoothedHuge.points.count, 1510)
+    }
 }

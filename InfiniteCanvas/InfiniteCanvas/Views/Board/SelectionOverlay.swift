@@ -9,6 +9,7 @@ final class SelectionOverlay: UIView {
     private let rotateLine = CAShapeLayer()
     private let handles = CAShapeLayer()
     private let rotateDot = CAShapeLayer()
+    private var isClear = true
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -32,6 +33,17 @@ final class SelectionOverlay: UIView {
     }
 
     func update(selected: [BoardElement], marqueeWorld: CGRect?, camera: Camera, isDark: Bool) {
+        if selected.isEmpty, marqueeWorld == nil {
+            guard !isClear else { return }
+            isClear = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for shape in [marquee, outlines, groupBox, rotateLine, handles, rotateDot] { shape.path = nil }
+            CATransaction.commit()
+            return
+        }
+        isClear = false
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
