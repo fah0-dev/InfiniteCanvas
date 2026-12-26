@@ -135,9 +135,83 @@ enum CanvasGeometry {
             guard element.points.count >= 2 else { return false }
             let threshold = element.style.strokeWidth * 0.5 + tolerance
             return distanceToSegment(local, element.points[0].point, element.points[1].point) <= threshold
-        case .text, .image, .rectangle, .ellipse, .triangle, .diamond:
+        case .text, .image:
             return box.insetBy(dx: -tolerance, dy: -tolerance).contains(local)
+        case .rectangle, .ellipse, .triangle, .diamond:
+            let threshold = element.style.strokeWidth * 0.5 + tolerance
+            guard box.insetBy(dx: -threshold, dy: -threshold).contains(local) else { return false }
+            return hitTestShape(
+                local,
+                kind: element.kind,
+                size: box.size,
+                isFilled: element.style.fill != nil,
+                threshold: threshold
+            )
         }
+    }
+
+    private static func hitTestShape(
+        _ point: CGPoint,
+        kind: ElementKind,
+        size: CGSize,
+        isFilled: Bool,
+        threshold: CGFloat
+    ) -> Bool {
+        let vertices = shapeOutlineVertices(kind: kind, size: size)
+        guard vertices.count >= 3 else { return false }
+        for index in vertices.indices {
+            let next = vertices[(index + 1) % vertices.count]
+            if distanceToSegment(point, vertices[index], next) <= threshold {
+                return true
+            }
+        }
+        guard isFilled else { return false }
+        if kind == .ellipse {
+            let rx = size.width / 2
+            let ry = size.height / 2
+            guard rx > 0, ry > 0 else { return false }
+            let nx = (point.x - rx) / rx
+            let ny = (point.y - ry) / ry
+            return nx * nx + ny * ny <= 1
+        }
+        return pointInConvexPolygon(point, vertices: vertices)
+    }
+
+    private static func shapeOutlineVertices(kind: ElementKind, size: CGSize) -> [CGPoint] {
+        let w = size.width
+        let h = size.height
+        switch kind {
+        case .rectangle:
+            return [CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h)]
+        case .triangle:
+            return [CGPoint(x: w / 2, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h)]
+        case .diamond:
+            return [CGPoint(x: w / 2, y: 0), CGPoint(x: w, y: h / 2), CGPoint(x: w / 2, y: h), CGPoint(x: 0, y: h / 2)]
+        case .ellipse:
+            let rx = w / 2
+            let ry = h / 2
+            let segments = 32
+            return (0..<segments).map { step in
+                let angle = CGFloat(step) / CGFloat(segments) * 2 * .pi
+                return CGPoint(x: rx + rx * cos(angle), y: ry + ry * sin(angle))
+            }
+        default:
+            return []
+        }
+    }
+
+    private static func pointInConvexPolygon(_ point: CGPoint, vertices: [CGPoint]) -> Bool {
+        var positive = false
+        var negative = false
+        for index in vertices.indices {
+            let a = vertices[index]
+            let b = vertices[(index + 1) % vertices.count]
+            let cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+            if cross > 0 { positive = true }
+            if cross < 0 { negative = true }
+            if positive && negative { return false }
+        }
+        return true
     }
 
     /// Topmost element under the point.

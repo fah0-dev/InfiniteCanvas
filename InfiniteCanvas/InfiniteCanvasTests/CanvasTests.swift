@@ -312,4 +312,67 @@ final class CanvasTests: XCTestCase {
         engine.erase(from: CGPoint(x: 0, y: 30), to: CGPoint(x: 0, y: 30))
         XCTAssertTrue(engine.elements.isEmpty)
     }
+
+    // MARK: Shape hit testing, groups and pressure
+
+    /// Content framed inside a hollow rectangle or circle must stay clickable; filled shapes hit inside.
+    func testHollowShapesDoNotBlockContentInside() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let noteID = engine.addText(at: CGPoint(x: 160, y: 160))
+        engine.updateEditingText("Formula")
+        engine.commitTextEditing()
+
+        let hollowBox = BoardElement(
+            kind: .rectangle,
+            frame: CGRect(x: 100, y: 100, width: 240, height: 180),
+            style: .shape(stroke: Palette.ink, fill: nil, width: 4)
+        )
+        engine.addElement(hollowBox, select: false)
+
+        // Tapping the text inside the hollow box hits the text, while tapping the box border hits the box.
+        XCTAssertEqual(engine.hitTest(atWorld: CGPoint(x: 175, y: 175))?.id, noteID)
+        XCTAssertEqual(engine.hitTest(atWorld: CGPoint(x: 100, y: 150))?.id, hollowBox.id)
+
+        // Filling the shape makes its interior hit-testable.
+        var filledBox = hollowBox
+        filledBox.style.fill = Palette.fillBlue
+        engine.replaceElements([filledBox])
+        XCTAssertEqual(engine.hitTest(atWorld: CGPoint(x: 290, y: 250))?.id, hollowBox.id)
+    }
+
+    func testMarqueeExpandsGroupsAndMergingGroupsIsOffered() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let a = BoardElement(kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 40, height: 40), style: .shape(stroke: Palette.ink, fill: nil, width: 2))
+        let b = BoardElement(kind: .rectangle, frame: CGRect(x: 200, y: 0, width: 40, height: 40), style: .shape(stroke: Palette.ink, fill: nil, width: 2))
+        let c = BoardElement(kind: .ellipse, frame: CGRect(x: 400, y: 0, width: 40, height: 40), style: .shape(stroke: Palette.ink, fill: nil, width: 2))
+        engine.addElement(a, select: false)
+        engine.addElement(b, select: false)
+        engine.addElement(c, select: false)
+
+        engine.selection = [a.id, b.id]
+        engine.groupSelection()
+        XCTAssertTrue(engine.selectionIsGrouped)
+
+        // Marquee touching only `a` selects the entire group `[a, b]`.
+        engine.clearSelection()
+        engine.selectMarquee(in: CGRect(x: -5, y: -5, width: 20, height: 20))
+        XCTAssertEqual(engine.selection, [a.id, b.id])
+
+        // Adding an ungrouped element `c` to the selection allows grouping all three together.
+        engine.selection = [a.id, b.id, c.id]
+        XCTAssertFalse(engine.selectionIsGrouped)
+        engine.groupSelection()
+        XCTAssertTrue(engine.selectionIsGrouped)
+    }
+
+    func testLivePenStrokePreservesPencilPressure() {
+        let samples: [(point: CGPoint, pressure: CGFloat)] = [
+            (CGPoint(x: 0, y: 0), 0.5),
+            (CGPoint(x: 20, y: 10), 1.1),
+        ]
+        let live = LiveStroke(samples: samples, style: .pen(color: Palette.ink, width: 20)).element!
+        XCTAssertEqual(live.points.count, 2)
+        XCTAssertEqual(live.points[0].pressure, 0.5, accuracy: 0.001)
+        XCTAssertEqual(live.points[1].pressure, 1.1, accuracy: 0.001)
+    }
 }

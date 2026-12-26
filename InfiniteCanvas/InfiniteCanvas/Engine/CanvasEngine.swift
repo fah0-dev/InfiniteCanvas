@@ -190,7 +190,8 @@ final class CanvasEngine {
     }
 
     func undo() {
-        guard editingTextID == nil, let snapshot = undoStack.popLast() else { return }
+        if editingTextID != nil { commitTextEditing() }
+        guard let snapshot = undoStack.popLast() else { return }
         redoStack.append(elements)
         elements = snapshot
         pruneSelection()
@@ -198,7 +199,8 @@ final class CanvasEngine {
     }
 
     func redo() {
-        guard editingTextID == nil, let snapshot = redoStack.popLast() else { return }
+        if editingTextID != nil { commitTextEditing() }
+        guard let snapshot = redoStack.popLast() else { return }
         undoStack.append(elements)
         elements = snapshot
         pruneSelection()
@@ -259,12 +261,28 @@ final class CanvasEngine {
     }
 
     func pruneSelection() {
+        pruneSingleElementGroups()
         let valid = Set(elements.map(\.id))
         if !selection.isSubset(of: valid) {
             selection = selection.intersection(valid)
         }
         if let editing = editingTextID, !valid.contains(editing) {
             editingTextID = nil
+        }
+    }
+
+    private func pruneSingleElementGroups() {
+        var counts: [UUID: Int] = [:]
+        for element in elements {
+            if let group = element.groupID {
+                counts[group, default: 0] += 1
+            }
+        }
+        guard counts.values.contains(where: { $0 < 2 }) else { return }
+        for index in elements.indices {
+            if let group = elements[index].groupID, (counts[group] ?? 0) < 2 {
+                elements[index].groupID = nil
+            }
         }
     }
 
@@ -278,11 +296,28 @@ final class CanvasEngine {
         selection = expandedSelection(for: id)
     }
 
+    func selectMarquee(in worldRect: CGRect) {
+        let hit = elements.filter { CanvasGeometry.boundingBox(of: $0).intersects(worldRect) }
+        let groups = Set(hit.compactMap(\.groupID))
+        var ids = Set(hit.map(\.id))
+        if !groups.isEmpty {
+            for element in elements {
+                if let group = element.groupID, groups.contains(group) {
+                    ids.insert(element.id)
+                }
+            }
+        }
+        if selection != ids {
+            selection = ids
+        }
+    }
+
     func clearSelection() {
         selection = []
     }
 
     func selectAll() {
+        if editingTextID != nil { commitTextEditing() }
         guard !elements.isEmpty else { return }
         activeTool = .selection
         selection = Set(elements.map(\.id))
@@ -454,7 +489,10 @@ final class CanvasEngine {
 
         let element = BoardElement(kind: .text, frame: CGRect(origin: origin, size: size), style: style, text: trimmed)
         perform {
-            if replacing { elements.removeAll { sourceIDs.contains($0.id) } }
+            if replacing {
+                elements.removeAll { sourceIDs.contains($0.id) }
+                pruneSingleElementGroups()
+            }
             elements.append(element)
             selection = [element.id]
         }
@@ -501,6 +539,7 @@ final class CanvasEngine {
         let ids = selection
         perform {
             elements.removeAll { ids.contains($0.id) }
+            pruneSingleElementGroups()
             selection = []
             editingTextID = nil
         }
@@ -575,7 +614,8 @@ final class CanvasEngine {
     }
 
     var selectionIsGrouped: Bool {
-        selectedElements.contains { $0.groupID != nil }
+        guard selectedElements.count > 1, let group = selectedElements.first?.groupID else { return false }
+        return selectedElements.allSatisfy { $0.groupID == group }
     }
 
     // MARK: Arrange

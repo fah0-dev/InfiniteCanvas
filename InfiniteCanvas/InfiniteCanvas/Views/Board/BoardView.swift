@@ -213,6 +213,18 @@ private struct BoardScreen: View {
         try? modelContext.save()
     }
 
+    private func writeThumbnail(for elements: [BoardElement]) {
+        guard !elements.isEmpty else {
+            BoardStore.shared.deleteThumbnail(named: item.thumbnailName)
+            item.thumbnailName = nil
+            return
+        }
+        let image = BoardRenderer.thumbnail(elements: elements, isDark: colorScheme == .dark)
+        if let name = BoardStore.shared.saveThumbnail(image, for: item.itemID, previousName: item.thumbnailName) {
+            item.thumbnailName = name
+        }
+    }
+
     private func saveAndClose() {
         engine.commitTextEditing()
         saveNow()

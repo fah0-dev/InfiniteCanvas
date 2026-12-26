@@ -5,7 +5,7 @@ import Foundation
 ///
 /// Paths are kept per level of detail: when the board is zoomed out, points that would land closer
 /// together than half a screen point are left out.
-final class StrokePathCache {
+final class StrokePathCache: @unchecked Sendable {
     static let shared = StrokePathCache()
 
     final class Ink {

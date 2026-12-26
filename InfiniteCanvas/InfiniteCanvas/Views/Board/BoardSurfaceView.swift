@@ -1,14 +1,24 @@
 import UIKit
 
-/// The highlighter or finger stroke being drawn right now, in world coordinates.
+/// The highlighter, wide pen or finger stroke being drawn right now, in world coordinates.
 struct LiveStroke {
     let id = UUID()
-    var points: [CGPoint]
+    var samples: [(point: CGPoint, pressure: CGFloat)]
     var style: ElementStyle
+
+    init(samples: [(point: CGPoint, pressure: CGFloat)], style: ElementStyle) {
+        self.samples = samples
+        self.style = style
+    }
+
+    init(points: [CGPoint], style: ElementStyle) {
+        self.samples = points.map { (point: $0, pressure: 1) }
+        self.style = style
+    }
 
     /// The element this stroke becomes when it ends; the surface paints exactly this while drawing.
     var element: BoardElement? {
-        var element = CanvasGeometry.strokeElement(worldPoints: points.map { (point: $0, pressure: 1) }, style: style)
+        var element = CanvasGeometry.strokeElement(worldPoints: samples, style: style)
         element?.id = id
         return element
     }
@@ -160,26 +170,31 @@ final class BoardSurfaceView: UIView {
 
     /// Extends the live stroke and repaints only the part that changed, which keeps drawing fluid on
     /// boards with a lot of content.
-    func extendLiveStroke(with points: [CGPoint]) {
+    func extendLiveStroke(with samples: [(point: CGPoint, pressure: CGFloat)]) {
         guard var stroke = liveStroke, let engine else { return }
         let minimumStep = 0.7 / engine.camera.zoom
         var added = 0
-        for point in points {
-            if let last = stroke.points.last, hypot(point.x - last.x, point.y - last.y) < minimumStep { continue }
-            stroke.points.append(point)
+        for sample in samples {
+            if let last = stroke.samples.last?.point,
+               hypot(sample.point.x - last.x, sample.point.y - last.y) < minimumStep { continue }
+            stroke.samples.append(sample)
             added += 1
         }
         guard added > 0 else { return }
         liveStroke = stroke
 
         // The curve and flat end next to the new points move too.
-        let changed = stroke.points.suffix(added + 3)
+        let changed = stroke.samples.suffix(added + 3).map(\.point)
         guard let first = changed.first else { return }
         let margin = stroke.style.strokeWidth + 4 / engine.camera.zoom
         let area = changed.dropFirst().reduce(CGRect(origin: first, size: .zero)) {
             $0.union(CGRect(origin: $1, size: .zero))
         }
         repaint(area.insetBy(dx: -margin, dy: -margin))
+    }
+
+    func extendLiveStroke(with points: [CGPoint]) {
+        extendLiveStroke(with: points.map { (point: $0, pressure: 1) })
     }
 
     func endLiveStroke() -> LiveStroke? {

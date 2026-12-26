@@ -3,13 +3,12 @@ import UIKit
 /// FileManager-backed storage for board documents, thumbnails and imported images.
 ///
 /// Everything lives in `Application Support/InfiniteCanvas/`:
-/// - `Boards/<uuid>.board`  JSON `BoardDocument`
+/// - `Boards/<uuid>.board`   JSON `BoardDocument`
 /// - `Thumbnails/<name>.png` cached previews referenced by `FileItem.thumbnailName`
-/// - `Images/<uuid>`        imported image / PDF page assets referenced by element `imageID`
-final class BoardStore {
+/// - `Images/<uuid>`         imported image / PDF page assets referenced by element `imageID`
+final class BoardStore: @unchecked Sendable {
     static let shared = BoardStore()
 
-    private let fileManager = FileManager.default
     private let root: URL
     private let boardsDirectory: URL
     private let thumbnailsDirectory: URL
@@ -17,14 +16,15 @@ final class BoardStore {
     private let ioQueue = DispatchQueue(label: "com.infinitecanvas.boardstore.io", qos: .utility)
 
     private init() {
-        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
         root = base.appendingPathComponent("InfiniteCanvas", isDirectory: true)
         boardsDirectory = root.appendingPathComponent("Boards", isDirectory: true)
         thumbnailsDirectory = root.appendingPathComponent("Thumbnails", isDirectory: true)
         imagesDirectory = root.appendingPathComponent("Images", isDirectory: true)
         for directory in [root, boardsDirectory, thumbnailsDirectory, imagesDirectory] {
-            try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
         }
     }
 
@@ -42,7 +42,7 @@ final class BoardStore {
         } catch {
             // Keep a copy of the unreadable file, otherwise the next save would overwrite it.
             let backup = url.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
-            try? fileManager.copyItem(at: url, to: backup)
+            try? FileManager.default.copyItem(at: url, to: backup)
             return BoardDocument()
         }
     }
@@ -84,6 +84,7 @@ final class BoardStore {
         let url = documentURL(for: id)
         ioQueue.async {
             try? FileManager.default.removeItem(at: url)
+            self.cleanupUnreferencedImagesOnQueue()
         }
     }
 
@@ -115,6 +116,11 @@ final class BoardStore {
         }
         ThumbnailCache.shared.insert(image, for: name)
         return name
+    }
+
+    func copyThumbnail(named sourceName: String?, for destinationID: UUID) -> String? {
+        guard let sourceName, let image = thumbnailImage(named: sourceName) else { return nil }
+        return saveThumbnail(image, for: destinationID, previousName: nil)
     }
 
     func thumbnailImage(named name: String) -> UIImage? {
@@ -160,9 +166,42 @@ final class BoardStore {
         ImageStore.shared.store(normalized, for: id)
         return id
     }
+
+    /// Removes image files no longer referenced by any saved `.board` file (ignoring files created in
+    /// the last minute so an image imported moments ago in an open board is never touched).
+    private func cleanupUnreferencedImagesOnQueue() {
+        let fm = FileManager.default
+        guard let boardFiles = try? fm.contentsOfDirectory(at: boardsDirectory, includingPropertiesForKeys: nil) else {
+            return
+        }
+        var usedImages: Set<UUID> = []
+        let decoder = JSONDecoder()
+        for file in boardFiles where file.pathExtension == "board" {
+            guard let data = try? Data(contentsOf: file),
+                  let doc = try? decoder.decode(BoardDocument.self, from: data) else {
+                return
+            }
+            for element in doc.elements {
+                if let imageID = element.imageID { usedImages.insert(imageID) }
+            }
+        }
+
+        let cutoff = Date().addingTimeInterval(-60)
+        guard let imageFiles = try? fm.contentsOfDirectory(at: imagesDirectory, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return
+        }
+        for url in imageFiles {
+            guard let id = UUID(uuidString: url.lastPathComponent), !usedImages.contains(id) else { continue }
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture
+            if modified < cutoff {
+                ImageStore.shared.remove(id)
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
 }
 
-final class ThumbnailCache {
+final class ThumbnailCache: @unchecked Sendable {
     static let shared = ThumbnailCache()
 
     private let cache = NSCache<NSString, UIImage>()

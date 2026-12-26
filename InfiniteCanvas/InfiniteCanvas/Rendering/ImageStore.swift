@@ -1,7 +1,7 @@
 import UIKit
 
 /// In-memory cache for board images so Core Graphics drawing never hits the disk per frame.
-final class ImageStore {
+final class ImageStore: @unchecked Sendable {
     static let shared = ImageStore()
 
     private let cache = NSCache<NSString, UIImage>()

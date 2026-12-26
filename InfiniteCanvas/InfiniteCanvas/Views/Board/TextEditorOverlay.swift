@@ -32,6 +32,7 @@ struct TextEditorOverlay: View {
         let zoom = engine.camera.zoom
         let fontSize = max(element.style.fontSize * zoom, 12)
         let color = element.style.stroke.adapted(forDarkMode: colorScheme == .dark).color
+        let rightToLeft = TextLayout.isRightToLeft(element.text)
         let measured = TextLayout.size(
             of: element.text.isEmpty ? "Type here" : element.text,
             fontSize: element.style.fontSize
@@ -45,9 +46,11 @@ struct TextEditorOverlay: View {
         .foregroundStyle(color)
         .tint(Color.accent)
         .textFieldStyle(.plain)
+        .multilineTextAlignment(rightToLeft ? .trailing : .leading)
+        .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
         .lineLimit(1...40)
         .fixedSize(horizontal: true, vertical: true)
-        .frame(minWidth: max(measured.width * zoom, 56), alignment: .leading)
+        .frame(minWidth: max(measured.width * zoom, 56), alignment: rightToLeft ? .trailing : .leading)
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
         .background(Color.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))

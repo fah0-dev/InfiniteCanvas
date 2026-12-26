@@ -54,14 +54,16 @@ struct PropertiesPanel: View {
             VStack(alignment: .leading, spacing: 12) {
                 sizeSection
 
-                ColorSection(
-                    slot: usesHighlighterWidths ? .highlighter : .ink,
-                    selected: currentStrokeColor ?? Palette.ink,
-                    startsFolded: true,
-                    onPick: { color in engine.updateSelectionStyle { $0.stroke = color } },
-                    onDrag: { color in engine.updateSelectionStyleLive { $0.stroke = color } },
-                    onDragging: trackDrag
-                )
+                if hasStrokable || hasText {
+                    ColorSection(
+                        slot: usesHighlighterWidths ? .highlighter : .ink,
+                        selected: currentStrokeColor ?? Palette.ink,
+                        startsFolded: true,
+                        onPick: { color in engine.updateSelectionStyle { $0.stroke = color } },
+                        onDrag: { color in engine.updateSelectionStyleLive { $0.stroke = color } },
+                        onDragging: trackDrag
+                    )
+                }
 
                 if hasShape {
                     VStack(alignment: .leading, spacing: 8) {
@@ -93,7 +95,8 @@ struct PropertiesPanel: View {
                         sectionLabel("Text size")
                         HStack(spacing: 5) {
                             ForEach(Array(Palette.fontSizes.enumerated()), id: \.offset) { _, size in
-                                sizeButton(size: size, isSelected: currentFontSize == size) {
+                                let isSelected = currentFontSize.map { abs($0 - size) < 0.5 } ?? false
+                                sizeButton(size: size, isSelected: isSelected) {
                                     engine.setSelectionFontSize(size)
                                 }
                             }

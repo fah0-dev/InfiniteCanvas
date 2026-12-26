@@ -86,6 +86,7 @@ struct FileLibrary {
             }
         } else {
             BoardStore.shared.copyDocument(from: item.itemID, to: copy.itemID)
+            copy.thumbnailName = BoardStore.shared.copyThumbnail(named: item.thumbnailName, for: copy.itemID)
         }
         return copy
     }

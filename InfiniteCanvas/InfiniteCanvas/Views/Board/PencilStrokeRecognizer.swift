@@ -1,15 +1,20 @@
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
-/// Follows one Apple Pencil touch from the instant it lands, including the coalesced samples between
-/// frames. The highlighter (and very wide pens) use it instead of PencilKit so the stroke is painted by the board renderer
-/// while it is being drawn and looks identical once the pencil lifts.
+/// Follows one Apple Pencil touch from the instant it lands, including coalesced samples and pressure
+/// between frames. The highlighter and wide/zoomed pens use it instead of PencilKit so the stroke is
+/// painted by the board renderer while it is being drawn and looks identical once the pencil lifts.
 final class PencilStrokeRecognizer: UIGestureRecognizer {
-    private var tracked: UITouch?
-    private var pending: [CGPoint] = []
+    struct Sample {
+        let point: CGPoint
+        let pressure: CGFloat
+    }
 
-    /// Points collected since the last call, in the recognizer's view.
-    func takePoints() -> [CGPoint] {
+    private var tracked: UITouch?
+    private var pending: [Sample] = []
+
+    /// Samples collected since the last call, in the recognizer's view.
+    func takeSamples() -> [Sample] {
         defer { pending.removeAll(keepingCapacity: true) }
         return pending
     }
@@ -18,7 +23,7 @@ final class PencilStrokeRecognizer: UIGestureRecognizer {
         for touch in touches {
             if tracked == nil {
                 tracked = touch
-                pending = [touch.preciseLocation(in: view)]
+                pending = [sample(from: touch)]
                 state = .began
             } else {
                 ignore(touch, for: event)
@@ -52,8 +57,20 @@ final class PencilStrokeRecognizer: UIGestureRecognizer {
 
     private func collect(_ touches: Set<UITouch>, _ event: UIEvent) -> Bool {
         guard let tracked, touches.contains(tracked) else { return false }
-        let samples = event.coalescedTouches(for: tracked) ?? [tracked]
-        pending.append(contentsOf: samples.map { $0.preciseLocation(in: view) })
+        let touchesToRead = event.coalescedTouches(for: tracked) ?? [tracked]
+        pending.append(contentsOf: touchesToRead.map(sample(from:)))
         return true
+    }
+
+    private func sample(from touch: UITouch) -> Sample {
+        let maxForce = touch.maximumPossibleForce
+        let pressure: CGFloat
+        if touch.type == .pencil, maxForce > 0 {
+            let normalized = min(max(touch.force / maxForce, 0), 1)
+            pressure = 0.4 + 0.8 * normalized
+        } else {
+            pressure = 1
+        }
+        return Sample(point: touch.preciseLocation(in: view), pressure: pressure)
     }
 }

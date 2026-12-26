@@ -64,12 +64,10 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         addSubview(inkCanvas)
         configureInkCanvas()
         configureGestures()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshFromEngine()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: CanvasHostView, previous) in
+            if previous.userInterfaceStyle != view.traitCollection.userInterfaceStyle {
+                view.refreshFromEngine()
+            }
         }
     }
 
@@ -294,17 +292,19 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     // MARK: Pencil strokes drawn by the surface
 
     @objc private func handlePencilStroke(_ gesture: PencilStrokeRecognizer) {
-        let points = gesture.takePoints().map { engine.camera.worldPoint(for: $0) }
+        let samples = gesture.takeSamples().map {
+            (point: engine.camera.worldPoint(for: $0.point), pressure: $0.pressure)
+        }
         switch gesture.state {
         case .began:
-            guard let first = points.first else { return }
+            guard let first = samples.first else { return }
             if engine.editingTextID != nil { engine.commitTextEditing() }
-            surface.beginLiveStroke(LiveStroke(points: [first], style: engine.styleForNewElement(tool: engine.activeTool)))
-            surface.extendLiveStroke(with: Array(points.dropFirst()))
+            surface.beginLiveStroke(LiveStroke(samples: [first], style: engine.styleForNewElement(tool: engine.activeTool)))
+            surface.extendLiveStroke(with: Array(samples.dropFirst()))
         case .changed:
-            surface.extendLiveStroke(with: points)
+            surface.extendLiveStroke(with: samples)
         case .ended:
-            surface.extendLiveStroke(with: points)
+            surface.extendLiveStroke(with: samples)
             finishLiveStroke()
         default:
             _ = surface.endLiveStroke()
@@ -483,13 +483,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             let rect = CanvasGeometry.normalizedRect(startWorld, world)
             marqueeWorld = rect
             if rect.width * zoom > 2 || rect.height * zoom > 2 {
-                let ids = engine.elements
-                    .filter { CanvasGeometry.boundingBox(of: $0).intersects(rect) }
-                    .map(\.id)
-                let newSelection = Set(ids)
-                if engine.selection != newSelection {
-                    engine.selection = newSelection
-                }
+                engine.selectMarquee(in: rect)
             }
 
         case .erasing:
