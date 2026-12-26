@@ -176,6 +176,7 @@ final class CanvasTests: XCTestCase {
         store.record(Palette.blue, slot: .ink)
         store.record(teal, slot: .ink)
         store.record(teal, slot: .ink)
+        store.save()
         XCTAssertEqual(Array(ColorUsageStore(storage: defaults).mostUsed(.ink, limit: 6).prefix(2)), [teal, Palette.blue])
         XCTAssertEqual(store.mostUsed(.highlighter, limit: 6), Palette.highlightColors)
     }
@@ -213,5 +214,102 @@ final class CanvasTests: XCTestCase {
         XCTAssertGreaterThan(engine.elements[1].frame.minY, engine.elements[0].frame.maxY)
         engine.insertText("أهلا", sourceIDs: [id], replacing: true)
         XCTAssertEqual(engine.elements.map(\.text), ["مرحبا", "أهلا"])
+    }
+
+    /// Ink is saved in packed form and must come back as it was.
+    func testSavedBoardsReadBackTheSame() throws {
+        let original = BoardDocument(elements: [
+            wave(amplitude: 15, wavelength: 40, jitter: 0.8),
+            CanvasGeometry.defaultShape(tool: .arrow, at: CGPoint(x: 90_000, y: -40_000), style: .pen(color: Palette.blue, width: 3)),
+        ])
+        let data = try JSONEncoder().encode(original)
+        let restored = try JSONDecoder().decode(BoardDocument.self, from: data)
+        XCTAssertEqual(restored.elements.map(\.id), original.elements.map(\.id))
+        XCTAssertEqual(restored.elements.map(\.frame), original.elements.map(\.frame))
+        for (a, b) in zip(restored.elements, original.elements) {
+            XCTAssertEqual(a.points.count, b.points.count)
+            for (p, q) in zip(a.points, b.points) {
+                XCTAssertEqual(p.x, q.x, accuracy: 0.001)
+                XCTAssertEqual(p.y, q.y, accuracy: 0.001)
+                XCTAssertEqual(p.pressure, q.pressure, accuracy: 0.001)
+            }
+        }
+    }
+
+    // MARK: Repainting only what changed
+
+    private func letter(x: CGFloat) -> BoardElement {
+        var element = wave(amplitude: 8, wavelength: 30, jitter: 0)
+        element.frame.origin = CGPoint(x: x, y: 0)
+        return element
+    }
+
+    func testOnlyChangedAreasAreRepainted() {
+        let letters = (0..<6).map { letter(x: CGFloat($0) * 1000) }
+        XCTAssertEqual(SceneChange.between(letters, letters), .nothing)
+        // Writing one more, and undoing it.
+        let area = BoardRenderer.paintedBounds(of: letters[5])
+        XCTAssertEqual(SceneChange.between(Array(letters.dropLast()), letters), .areas([area]))
+        XCTAssertEqual(SceneChange.between(letters, Array(letters.dropLast())), .areas([area]))
+        // Erasing two that are not next to each other.
+        let erased = [letters[0], letters[2], letters[3], letters[5]]
+        XCTAssertEqual(
+            SceneChange.between(letters, erased),
+            .areas([letters[1], letters[4]].map(BoardRenderer.paintedBounds))
+        )
+        // Moving one repaints where it was and where it is.
+        var moved = letters
+        moved[3].frame.origin.y = 500
+        XCTAssertEqual(
+            SceneChange.between(letters, moved),
+            .areas([letters[3], moved[3]].map(BoardRenderer.paintedBounds))
+        )
+        // A different stacking order can change anything.
+        XCTAssertEqual(SceneChange.between(letters, letters.reversed()), .everything)
+    }
+
+    /// Highlighter passes blend together only while nothing lies between them.
+    func testErasingBetweenHighlighterPassesRepaintsEverything() {
+        let first = highlight(from: .zero, to: CGPoint(x: 200, y: 0))
+        let second = highlight(from: .zero, to: CGPoint(x: 200, y: 5))
+        let third = highlight(from: .zero, to: CGPoint(x: 200, y: 9))
+        XCTAssertEqual(SceneChange.between([first, letter(x: 0), second], [first, second]), .everything)
+        XCTAssertEqual(
+            SceneChange.between([first, second, third], [first, third]),
+            .areas([BoardRenderer.paintedBounds(of: second)])
+        )
+    }
+
+    /// Reusing prepared paths must never show an older version of a stroke.
+    func testCachedInkFollowsChanges() {
+        var element = highlight(from: CGPoint(x: 0, y: 50), to: CGPoint(x: 200, y: 50))
+        let spot = CGPoint(x: 100, y: 50)
+        let paper = pixel(spot, elements: [], isDark: false)
+        XCTAssertNotEqual(pixel(spot, elements: [element], isDark: false), paper)
+        element.points = element.points.map { InkPoint(x: $0.x / 10, y: $0.y, pressure: 1) }
+        XCTAssertEqual(pixel(spot, elements: [element], isDark: false), paper)
+    }
+
+    // MARK: Eraser
+
+    func testEraserRemovesEverythingOnItsWay() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        for x in stride(from: 0, through: 400, by: 50) as StrideThrough<CGFloat> {
+            engine.addStroke(worldPoints: [(CGPoint(x: x, y: 0), 1), (CGPoint(x: x, y: 60), 1)], tool: .pen)
+        }
+        XCTAssertEqual(engine.elements.count, 9)
+        engine.beginGestureEdit()
+        engine.erase(from: CGPoint(x: 90, y: 30), to: CGPoint(x: 310, y: 30))
+        engine.commitGestureEdit()
+        XCTAssertEqual(engine.elements.map(\.frame.minX), [0, 50, 350, 400])
+        engine.undo()
+        XCTAssertEqual(engine.elements.count, 9)
+
+        engine.erase(from: CGPoint(x: 25, y: 200), to: CGPoint(x: 25, y: 200))
+        XCTAssertEqual(engine.elements.count, 9)
+        engine.selectAll()
+        engine.groupSelection()
+        engine.erase(from: CGPoint(x: 0, y: 30), to: CGPoint(x: 0, y: 30))
+        XCTAssertTrue(engine.elements.isEmpty)
     }
 }

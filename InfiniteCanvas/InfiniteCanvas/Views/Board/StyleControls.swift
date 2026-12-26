@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Small caps heading used inside the floating panels.
 struct PanelLabel: View {
@@ -13,169 +14,218 @@ struct PanelLabel: View {
             .font(Theme.uiFont(11, weight: .bold))
             .tracking(0.9)
             .foregroundStyle(Color.textSecondary)
+            .lineLimit(1)
     }
 }
 
-/// Color choice with two modes: the colors used most often, or any color mixed from RGB values.
+/// Color choice: a square with every shade of one hue, a rainbow strip for the hue, and the colors
+/// used most often.
 struct ColorSection: View {
-    enum Mode: String {
-        case mostUsed
-        case rgb
-    }
-
-    let title: String
     let slot: ColorUsageStore.Slot
     let selected: RGBAColor
-    /// Called for a finished choice, such as tapping a swatch or typing a value.
+    /// Keeps the square and strip folded away behind a button, for panels with a lot in them.
+    var startsFolded = false
+    /// Called for a finished choice, such as tapping a swatch.
     let onPick: (RGBAColor) -> Void
-    /// Called continuously while an RGB slider is dragged.
+    /// Called continuously while dragging in the square or the strip.
     let onDrag: (RGBAColor) -> Void
-    /// Called with `true` when a slider drag begins and `false` when it ends.
+    /// Called with `true` when such a drag begins and `false` when it ends.
     var onDragging: (Bool) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("colorMode") private var mode: Mode = .mostUsed
+    @State private var isUnfolded = false
     // Kept while the panel is open so the swatches do not jump around between strokes.
     @State private var swatches: [RGBAColor] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PanelLabel(title)
-            Picker(title, selection: $mode) {
-                Text("Most used").tag(Mode.mostUsed)
-                Text("RGB").tag(Mode.rgb)
+        VStack(alignment: .leading, spacing: 10) {
+            if !startsFolded || isUnfolded {
+                SpectrumPicker(
+                    color: selected.adapted(forDarkMode: colorScheme == .dark),
+                    onDrag: onDrag,
+                    onDragging: onDragging
+                )
             }
-            .pickerStyle(.segmented)
-
-            switch mode {
-            case .mostUsed: swatchRow
-            case .rgb: rgbSliders
-            }
+            swatchRow
         }
         .onAppear(perform: reload)
         .onChange(of: slot) { reload() }
-        .onChange(of: mode) { reload() }
     }
 
     private func reload() {
-        swatches = ColorUsageStore.shared.mostUsed(slot, limit: 6)
+        swatches = ColorUsageStore.shared.mostUsed(slot, limit: startsFolded ? 5 : 6)
     }
 
     private var swatchRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             ForEach(swatches, id: \.self) { color in
                 let isSelected = selected == color
                 Button {
                     onPick(color)
                 } label: {
                     Circle()
-                        .fill(shown(color))
-                        .frame(width: 26, height: 26)
+                        .fill(color.adapted(forDarkMode: colorScheme == .dark).color)
+                        .frame(width: 21, height: 21)
                         .overlay(Circle().stroke(Color.textSecondary.opacity(0.35), lineWidth: 1))
-                        .padding(3)
+                        .padding(2.5)
                         .overlay(Circle().stroke(isSelected ? Color.accent : Color.clear, lineWidth: 2))
-                        .contentShape(Circle())
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Color \(color.hexString)")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-        }
-    }
-
-    private var rgbSliders: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(shown(selected))
-                    .frame(height: 26)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.textSecondary.opacity(0.35), lineWidth: 1)
-                    )
-                Text(displayed.hexString)
-                    .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.textSecondary)
-                    .accessibilityIdentifier("rgbHex")
+            if startsFolded {
+                Button {
+                    isUnfolded.toggle()
+                } label: {
+                    Circle()
+                        .fill(AngularGradient(colors: SpectrumPicker.rainbow, center: .center))
+                        .frame(width: 21, height: 21)
+                        .padding(2.5)
+                        .overlay(Circle().stroke(isUnfolded ? Color.accent : Color.clear, lineWidth: 2))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Any color")
             }
-            channel("R", .red, \.red)
-            channel("G", .green, \.green)
-            channel("B", .blue, \.blue)
-        }
-    }
-
-    /// The color as it looks on the current paper, so the sliders start from what the user sees.
-    private var displayed: RGBAColor {
-        selected.adapted(forDarkMode: colorScheme == .dark)
-    }
-
-    private func shown(_ color: RGBAColor) -> Color {
-        color.adapted(forDarkMode: colorScheme == .dark).color
-    }
-
-    private func channel(_ name: String, _ tint: Color, _ path: WritableKeyPath<RGBAColor, Double>) -> some View {
-        let changed: (Double) -> RGBAColor = { value in
-            var color = displayed.rounded
-            color[keyPath: path] = min(max(value.rounded(), 0), 255) / 255
-            color.exact = true
-            return color
-        }
-        return HStack(spacing: 8) {
-            Text(name)
-                .font(Theme.uiFont(12, weight: .bold))
-                .foregroundStyle(tint)
-                .frame(width: 12)
-            Slider(
-                value: Binding(
-                    get: { (displayed[keyPath: path] * 255).rounded() },
-                    set: { onDrag(changed($0)) }
-                ),
-                in: 0...255,
-                onEditingChanged: onDragging
-            )
-            .tint(tint)
-            .accessibilityLabel("\(name) channel")
-            NumberField(value: Int((displayed[keyPath: path] * 255).rounded())) { onPick(changed(Double($0))) }
-                .accessibilityLabel("\(name) value")
         }
     }
 }
 
-/// A compact numeric field that reports its value once, when editing ends.
-private struct NumberField: View {
-    let value: Int
-    let onCommit: (Int) -> Void
+/// The shade square and the hue strip. Works on the color as it looks on the current paper, so the
+/// knobs start from what the user sees.
+private struct SpectrumPicker: View {
+    static let rainbow: [Color] = stride(from: 0.0, through: 1.0, by: 1.0 / 6).map {
+        Color(hue: $0, saturation: 1, brightness: 1)
+    }
 
-    @State private var draft = ""
-    @FocusState private var isFocused: Bool
+    let color: RGBAColor
+    let onDrag: (RGBAColor) -> Void
+    let onDragging: (Bool) -> Void
+
+    /// Kept separately from the color: black, white and gray have no hue of their own, and the strip
+    /// must not jump back to red when the square passes over them.
+    @State private var hue: CGFloat = 0
+    @State private var saturation: CGFloat = 0
+    @State private var brightness: CGFloat = 0
+    @State private var isDragging = false
+
+    private var mixed: RGBAColor {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        UIColor(hue: hue, saturation: saturation, brightness: brightness, alpha: 1)
+            .getRed(&red, green: &green, blue: &blue, alpha: nil)
+        return RGBAColor(red: Double(red), green: Double(green), blue: Double(blue), exact: true).rounded
+    }
 
     var body: some View {
-        TextField("0", text: $draft)
-            .keyboardType(.numberPad)
-            .multilineTextAlignment(.center)
-            .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(Color.textPrimary)
-            .frame(width: 38, height: 26)
-            .background(Color.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .focused($isFocused)
-            .onAppear { draft = String(value) }
-            .onChange(of: value) { _, newValue in
-                if !isFocused { draft = String(newValue) }
+        VStack(spacing: 10) {
+            square
+            strip
+        }
+        .onAppear(perform: follow)
+        .onChange(of: color) { follow() }
+    }
+
+    private var square: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack {
+                Rectangle().fill(Color(hue: hue, saturation: 1, brightness: 1))
+                LinearGradient(colors: [.white, .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom)
             }
-            .onChange(of: isFocused) { _, focused in
-                guard !focused else { return }
-                // `Int` also reads Arabic-Indic digits once they are converted to Western ones.
-                let western = draft.applyingTransform(.toLatin, reverse: false) ?? draft
-                if let number = Int(western.trimmingCharacters(in: .whitespaces)), number != value {
-                    onCommit(min(max(number, 0), 255))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(alignment: .topLeading) {
+                knob(mixed.color).offset(x: saturation * size.width - 9, y: (1 - brightness) * size.height - 9)
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(dragging { point in
+                saturation = share(point.x, of: size.width)
+                brightness = 1 - share(point.y, of: size.height)
+            })
+        }
+        .frame(height: 104)
+        .accessibilityElement()
+        .accessibilityLabel("Shade")
+        .accessibilityValue(color.hexString)
+        .accessibilityIdentifier("colorSquare")
+    }
+
+    private var strip: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            LinearGradient(colors: Self.rainbow, startPoint: .leading, endPoint: .trailing)
+                .clipShape(Capsule())
+                .frame(height: 12)
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .leading) {
+                    knob(Color(hue: hue, saturation: 1, brightness: 1)).offset(x: hue * width - 9)
                 }
-                draft = String(min(max(Int(western) ?? value, 0), 255))
+                .contentShape(Rectangle())
+                .highPriorityGesture(dragging { point in
+                    // The end of the strip is red again; stop just before it so the knob stays put.
+                    hue = min(share(point.x, of: width), 0.999)
+                    // On black, white or gray a new hue alone would change nothing.
+                    if saturation < 0.05 || brightness < 0.05 {
+                        saturation = 1
+                        brightness = max(brightness, 0.85)
+                    }
+                })
+        }
+        .frame(height: 22)
+        .accessibilityElement()
+        .accessibilityLabel("Hue")
+        .accessibilityIdentifier("hueStrip")
+    }
+
+    private func knob(_ fill: Color) -> some View {
+        Circle()
+            .fill(fill)
+            .overlay(Circle().stroke(.white, lineWidth: 2.5))
+            .overlay(Circle().stroke(.black.opacity(0.25), lineWidth: 0.5))
+            .frame(width: 18, height: 18)
+            .allowsHitTesting(false)
+    }
+
+    private func share(_ value: CGFloat, of length: CGFloat) -> CGFloat {
+        length > 0 ? min(max(value / length, 0), 1) : 0
+    }
+
+    private func dragging(_ move: @escaping (CGPoint) -> Void) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !isDragging {
+                    isDragging = true
+                    onDragging(true)
+                }
+                move(value.location)
+                onDrag(mixed)
             }
-            .onSubmit { isFocused = false }
+            .onEnded { _ in
+                isDragging = false
+                onDragging(false)
+            }
+    }
+
+    /// Moves the knobs to a color chosen somewhere else, such as a swatch.
+    private func follow() {
+        guard !isDragging, color.hexString != mixed.hexString else { return }
+        var newHue: CGFloat = 0
+        var newSaturation: CGFloat = 0
+        var newBrightness: CGFloat = 0
+        color.uiColor.getHue(&newHue, saturation: &newSaturation, brightness: &newBrightness, alpha: nil)
+        if newSaturation > 0.01, newBrightness > 0.01 { hue = newHue }
+        saturation = newSaturation
+        brightness = newBrightness
     }
 }
 
-/// Stroke width slider with a live sample of the line.
+/// Stroke width slider.
 struct ThicknessSection: View {
     var title = "Thickness"
     let width: CGFloat
@@ -184,15 +234,11 @@ struct ThicknessSection: View {
     var onDragging: (Bool) -> Void = { _ in }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                PanelLabel(title)
-                Spacer()
-                Text(verbatim: "\(Int(width.rounded()))")
-                    .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.textSecondary)
-                    .accessibilityIdentifier("thicknessValue")
-            }
+        HStack(spacing: 8) {
+            Image(systemName: "lineweight")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.textSecondary)
+                .accessibilityHidden(true)
             Slider(
                 value: Binding(
                     get: { min(max(width, range.lowerBound), range.upperBound) },
@@ -203,11 +249,11 @@ struct ThicknessSection: View {
             )
             .tint(.accent)
             .accessibilityLabel(title)
-            // Fixed height, so the slider never moves away from the finger while dragging.
-            Capsule()
-                .fill(Color.textPrimary.opacity(0.75))
-                .frame(height: min(max(22 * width / range.upperBound, 1), 22))
-                .frame(height: 22)
+            Text(verbatim: "\(Int(width.rounded()))")
+                .font(Theme.uiFont(12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.textSecondary)
+                .frame(width: 20, alignment: .trailing)
+                .accessibilityIdentifier("thicknessValue")
         }
     }
 }

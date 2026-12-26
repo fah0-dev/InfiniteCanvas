@@ -33,9 +33,7 @@ struct BoardTopBar: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.panelBorder, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.10), radius: 16, x: 0, y: 5)
+            .floatingCard(cornerRadius: 18)
 
             Spacer(minLength: 8)
 
@@ -96,9 +94,7 @@ struct BoardTopBar: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
-            .background(Color.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.panelBorder, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.10), radius: 16, x: 0, y: 5)
+            .floatingCard(cornerRadius: 18)
         }
     }
 

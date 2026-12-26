@@ -38,8 +38,11 @@ final class CanvasEngine {
     var editingTextID: UUID?
     var viewportSize: CGSize = .zero
 
-    /// Set whenever anything worth persisting changed; the board view autosaves and clears it.
-    var isDirty = false
+    /// Set whenever anything worth persisting changed; the board view autosaves and clears it. Not
+    /// observed: it changes many times a second and nothing on screen shows it.
+    @ObservationIgnored private(set) var isDirty = false
+    /// Like `isDirty`, for the preview picture in the file list.
+    @ObservationIgnored var thumbnailIsOutdated = false
 
     // MARK: History
 
@@ -70,6 +73,7 @@ final class CanvasEngine {
 
     func markDirty() {
         isDirty = true
+        thumbnailIsOutdated = true
     }
 
     func consumeDirty() -> Bool {
@@ -223,6 +227,21 @@ final class CanvasEngine {
         elements.removeAll { ids.contains($0.id) }
         pruneSelection()
         markDirty()
+    }
+
+    /// Removes what the eraser touches on its way from one place to the next, so quick swipes do not
+    /// skip over thin strokes. Grouped items go together.
+    func erase(from start: CGPoint, to end: CGPoint) {
+        let touched = CanvasGeometry.elementsTouched(from: start, to: end, elements: elements, tolerance: 10 / camera.zoom)
+        guard !touched.isEmpty else { return }
+        let groups = Set(touched.compactMap(\.groupID))
+        var ids = Set(touched.map(\.id))
+        if !groups.isEmpty {
+            for element in elements {
+                if let group = element.groupID, groups.contains(group) { ids.insert(element.id) }
+            }
+        }
+        removeElements(ids)
     }
 
     // MARK: Selection

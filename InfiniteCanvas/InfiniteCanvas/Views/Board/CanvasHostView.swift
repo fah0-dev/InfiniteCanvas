@@ -5,6 +5,7 @@ import UIKit
 ///
 /// Layers:
 /// - `BoardSurfaceView` paints everything the engine holds.
+/// - `SelectionOverlay` shows the selection and the marquee.
 /// - `PKCanvasView` sits on top as the *live capture surface for the pen only*. With `.pencilOnly` it
 ///   gives palm rejection, pressure and tilt for Apple Pencil, and its strokes are converted into
 ///   world-space `BoardElement`s as soon as they finish, then cleared. The highlighter (and very wide
@@ -20,6 +21,7 @@ import UIKit
 final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDelegate {
     let engine: CanvasEngine
     let surface = BoardSurfaceView()
+    private let overlay = SelectionOverlay()
     let inkCanvas = PKCanvasView()
 
     private let pinchGesture = UIPinchGestureRecognizer()
@@ -45,6 +47,10 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     private var lastPanLocation: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1
     private var isExtractingPencilStroke = false
+    private var lastErasePoint: CGPoint?
+    private var marqueeWorld: CGRect?
+    /// The ink PencilKit is set to; telling it again for every change on the board is slow.
+    private var inkSetting: (color: RGBAColor, width: CGFloat)?
 
     private var isDark: Bool { traitCollection.userInterfaceStyle == .dark }
 
@@ -54,6 +60,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         backgroundColor = Theme.dynamic(0xFDFDFB, 0x141416)
         surface.engine = engine
         addSubview(surface)
+        addSubview(overlay)
         addSubview(inkCanvas)
         configureInkCanvas()
         configureGestures()
@@ -73,12 +80,16 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        surface.frame = bounds
+        // Not `frame`: the surface may be showing a moved and scaled picture.
+        surface.bounds = CGRect(origin: .zero, size: bounds.size)
+        surface.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        overlay.frame = bounds
         inkCanvas.frame = bounds
         if engine.viewportSize != bounds.size {
             engine.viewportSize = bounds.size
         }
         engine.centerInitialViewIfNeeded()
+        syncBoard()
     }
 
     // MARK: Setup
@@ -144,8 +155,18 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         // Read everything the surface draws, so SwiftUI calls updateUIView when any of it changes.
         _ = (engine.elements, engine.selection, engine.camera, engine.gridEnabled, engine.editingTextID)
         syncInkCanvas()
-        surface.engine = engine
-        surface.setNeedsDisplay()
+        syncBoard()
+    }
+
+    /// Shows the engine's current state. Both layers skip whatever has not changed.
+    private func syncBoard() {
+        surface.sync()
+        overlay.update(
+            selected: engine.selection.isEmpty ? [] : engine.selectedElements,
+            marqueeWorld: marqueeWorld,
+            camera: engine.camera,
+            isDark: isDark
+        )
     }
 
     private func syncInkCanvas() {
@@ -160,8 +181,10 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             pencilStroke.isEnabled = usesSurface
         }
         guard usesPencilKit else { return }
-        let color = engine.penColor.adapted(forDarkMode: isDark).uiColor
-        inkCanvas.tool = PKInkingTool(.pen, color: color, width: width)
+        let color = engine.penColor.adapted(forDarkMode: isDark)
+        guard inkSetting == nil || inkSetting! != (color, width) else { return }
+        inkSetting = (color, width)
+        inkCanvas.tool = PKInkingTool(.pen, color: color.uiColor, width: width)
     }
 
     // MARK: UIGestureRecognizerDelegate
@@ -205,7 +228,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             lastPinchScale = scale
             if factor != 1 {
                 engine.zoomCamera(by: factor, around: gesture.location(in: self))
-                surface.setNeedsDisplay()
+                syncBoard()
             }
         default:
             lastPinchScale = 1
@@ -218,7 +241,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         gesture.setTranslation(.zero, in: self)
         if translation != .zero {
             engine.panCamera(byScreen: CGSize(width: translation.x, height: translation.y))
-            surface.setNeedsDisplay()
+            syncBoard()
         }
     }
 
@@ -258,7 +281,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
                 engine.addShape(tool: tool, at: point)
             }
         }
-        surface.setNeedsDisplay()
+        syncBoard()
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
@@ -291,6 +314,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
     private func finishLiveStroke() {
         guard let stroke = surface.endLiveStroke(), let element = stroke.element else { return }
         engine.addStrokeElement(element)
+        // In the same frame, so the stroke does not blink between live and finished.
+        syncBoard()
     }
 
     // MARK: Pointer pan
@@ -310,9 +335,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         default:
             break
         }
-        // A live stroke repaints just the area it touches.
-        if case .fingerDrawing = interaction { return }
-        surface.setNeedsDisplay()
+        syncBoard()
     }
 
     private func beginPointerInteraction(at screenPoint: CGPoint) {
@@ -336,7 +359,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         if tool == .eraser {
             engine.beginGestureEdit()
             interaction = .erasing
-            erase(at: world)
+            lastErasePoint = nil
+            erase(to: world)
             return
         }
 
@@ -360,7 +384,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             }
             engine.clearSelection()
             interaction = .marquee(startWorld: world)
-            surface.marqueeWorld = CGRect(origin: world, size: .zero)
+            marqueeWorld = CGRect(origin: world, size: .zero)
             return
         }
 
@@ -457,7 +481,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
 
         case .marquee(let startWorld):
             let rect = CanvasGeometry.normalizedRect(startWorld, world)
-            surface.marqueeWorld = rect
+            marqueeWorld = rect
             if rect.width * zoom > 2 || rect.height * zoom > 2 {
                 let ids = engine.elements
                     .filter { CanvasGeometry.boundingBox(of: $0).intersects(rect) }
@@ -469,7 +493,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             }
 
         case .erasing:
-            erase(at: world)
+            erase(to: world)
 
         case .fingerDrawing:
             surface.extendLiveStroke(with: [world])
@@ -506,7 +530,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
             }
 
         case .marquee:
-            surface.marqueeWorld = nil
+            marqueeWorld = nil
 
         case .erasing:
             if cancelled {
@@ -524,10 +548,9 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         }
     }
 
-    private func erase(at world: CGPoint) {
-        let tolerance = 10 / engine.camera.zoom
-        guard let hit = CanvasGeometry.hitTest(world, elements: engine.elements, tolerance: tolerance) else { return }
-        engine.removeElements(engine.expandedSelection(for: hit.id))
+    func erase(to world: CGPoint) {
+        engine.erase(from: lastErasePoint ?? world, to: world)
+        lastErasePoint = world
     }
 
     // MARK: PKCanvasViewDelegate
@@ -549,7 +572,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate, PKCanvasViewDel
         for element in converted {
             engine.addStrokeElement(element)
         }
-        surface.setNeedsDisplay()
+        syncBoard()
     }
 
     private func makeStrokeElement(from stroke: PKStroke) -> BoardElement? {

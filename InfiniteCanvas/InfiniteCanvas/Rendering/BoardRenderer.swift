@@ -6,6 +6,8 @@ struct RenderOptions {
     var isDark: Bool = false
     /// World-space area being painted; elements completely outside it are skipped.
     var visibleRect: CGRect?
+    /// Screen points (or pixels) per world unit. Ink is simplified when it is painted small.
+    var detail: CGFloat = 8
 }
 
 /// Draws board elements with Core Graphics. The same routines paint the live canvas, thumbnails,
@@ -25,19 +27,17 @@ enum BoardRenderer {
                 continue
             }
             // Neighbouring passes of the same marker are painted together (see `drawHighlighter`).
-            var passes = [element]
-            while index < elements.count, elements[index].isHighlighterStroke,
-                  elements[index].style.stroke == element.style.stroke,
-                  elements[index].style.opacity == element.style.opacity {
-                passes.append(elements[index])
+            var passes = isVisible(element, options: options) ? [element] : []
+            while index < elements.count, SceneChange.isSameMarker(elements[index], element) {
+                if isVisible(elements[index], options: options) { passes.append(elements[index]) }
                 index += 1
             }
-            drawHighlighter(passes.filter { isVisible($0, options: options) }, in: context, options: options)
+            drawHighlighter(passes, in: context, options: options)
         }
     }
 
     /// Room for everything an element paints outside its frame: half its stroke and arrow heads.
-    private static func paintedBounds(of element: BoardElement) -> CGRect {
+    static func paintedBounds(of element: BoardElement) -> CGRect {
         let margin = element.style.strokeWidth * 3 + 16
         return CanvasGeometry.boundingBox(of: element).insetBy(dx: -margin, dy: -margin)
     }
@@ -81,26 +81,15 @@ enum BoardRenderer {
                 // Flat ends, like a real marker tip.
                 context.setLineCap(.butt)
                 context.setLineJoin(.round)
-                context.addPath(markerPath(pass.points))
-                context.strokePath()
+                for part in StrokePathCache.shared.ink(for: pass, detail: options.detail).parts {
+                    context.addPath(part.path)
+                    context.strokePath()
+                }
             }
             context.restoreGState()
         }
         context.endTransparencyLayer()
         context.restoreGState()
-    }
-
-    private static func markerPath(_ points: [InkPoint]) -> CGPath {
-        let path = CGMutablePath()
-        path.move(to: points[0].point)
-        for index in 1..<points.count {
-            let previous = points[index - 1]
-            let current = points[index]
-            let middle = CGPoint(x: (previous.x + current.x) / 2, y: (previous.y + current.y) / 2)
-            path.addQuadCurve(to: middle, control: previous.point)
-        }
-        path.addLine(to: points[points.count - 1].point)
-        return path
     }
 
     static func draw(element: BoardElement, in context: CGContext, options: RenderOptions) {
@@ -139,9 +128,6 @@ enum BoardRenderer {
         color.adapted(forDarkMode: isDark).uiColor
     }
 
-    /// Width steps per unit of pressure; fine enough that the changes read as a smooth taper.
-    private static let pressureLevels: CGFloat = 16
-
     private static func drawStroke(_ element: BoardElement, in context: CGContext, options: RenderOptions) {
         let points = element.points
         guard !points.isEmpty else { return }
@@ -162,21 +148,9 @@ enum BoardRenderer {
         context.setStrokeColor(color.cgColor)
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        // Group segments by pressure level so a long pencil stroke becomes a few stroke calls.
-        var paths: [Int: CGMutablePath] = [:]
-        for index in 1..<points.count {
-            let a = points[index - 1]
-            let b = points[index]
-            let pressure = (a.pressure + b.pressure) / 2
-            let level = max(Int((pressure * pressureLevels).rounded()), 1)
-            let path = paths[level] ?? CGMutablePath()
-            path.move(to: a.point)
-            path.addLine(to: b.point)
-            paths[level] = path
-        }
-        for (level, path) in paths {
-            context.setLineWidth(max(element.style.strokeWidth * CGFloat(level) / pressureLevels, 0.4))
-            context.addPath(path)
+        for part in StrokePathCache.shared.ink(for: element, detail: options.detail).parts {
+            context.setLineWidth(max(element.style.strokeWidth * part.width, 0.4))
+            context.addPath(part.path)
             context.strokePath()
         }
     }
@@ -305,7 +279,7 @@ enum BoardRenderer {
             context.fill(CGRect(origin: .zero, size: area.size))
             context.saveGState()
             context.translateBy(x: -area.minX, y: -area.minY)
-            draw(elements: elements, in: context, options: RenderOptions(isDark: isDark))
+            draw(elements: elements, in: context, options: RenderOptions(isDark: isDark, detail: effectiveScale))
             context.restoreGState()
         }
     }
@@ -351,7 +325,7 @@ enum BoardRenderer {
             )
             context.scaleBy(x: zoom, y: zoom)
             context.translateBy(x: -content.minX, y: -content.minY)
-            draw(elements: elements, in: context, options: RenderOptions(isDark: isDark))
+            draw(elements: elements, in: context, options: RenderOptions(isDark: isDark, detail: zoom))
             context.restoreGState()
         }
     }

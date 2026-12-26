@@ -34,11 +34,15 @@ final class BoardUITests: XCTestCase {
         }
     }
 
-    private func dock(_ menu: String, _ position: String) {
-        app.buttons[menu].firstMatch.tap()
-        let option = app.buttons[position].firstMatch
+    private func moveToolbar(to side: String) {
+        app.buttons["Move toolbar"].firstMatch.tap()
+        let option = app.buttons[side].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5))
         option.tap()
+    }
+
+    private func touch(_ element: XCUIElement, _ x: Double, _ y: Double) -> XCUICoordinate {
+        element.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
     }
 
     func testHighlighterAndColors() {
@@ -50,48 +54,78 @@ final class BoardUITests: XCTestCase {
         shoot("1-highlighter-dark")
 
         app.buttons["Pen"].firstMatch.tap()
-        app.buttons["RGB"].firstMatch.tap()
-        let hex = app.staticTexts["rgbHex"]
-        XCTAssertTrue(hex.waitForExistence(timeout: 5))
-        let before = hex.label
-        app.sliders["G channel"].adjust(toNormalizedSliderPosition: 0.2)
-        app.sliders["B channel"].adjust(toNormalizedSliderPosition: 0.9)
-        shoot("2-rgb-sliders")
-        XCTAssertNotEqual(hex.label, before)
+        let square = app.otherElements["colorSquare"].firstMatch
+        XCTAssertTrue(square.waitForExistence(timeout: 5))
+        let before = square.value as? String
+        touch(app.otherElements["hueStrip"].firstMatch, 0.1, 0.5)
+            .press(forDuration: 0.05, thenDragTo: touch(app.otherElements["hueStrip"].firstMatch, 0.5, 0.5))
+        let hue = square.value as? String
+        XCTAssertNotEqual(hue, before)
+        touch(square, 0.5, 0.5).press(forDuration: 0.05, thenDragTo: touch(square, 0.8, 0.3))
+        XCTAssertNotEqual(square.value as? String, hue)
+
         let thickness = app.staticTexts["thicknessValue"].label
         app.sliders["Thickness"].adjust(toNormalizedSliderPosition: 0.6)
-        shoot("2-thickness")
         XCTAssertNotEqual(app.staticTexts["thicknessValue"].label, thickness)
         drag(CGVector(dx: 0.45, dy: 0.60), CGVector(dx: 0.70, dy: 0.62))
-        shoot("2-rgb-stroke")
+        shoot("2-color-square")
 
         XCUIDevice.shared.appearance = .light
-        app.buttons["Most used"].firstMatch.tap()
-        shoot("3-most-used-light")
+        shoot("3-color-square-light")
     }
 
-    func testDocking() {
+    func testEraser() {
+        write()
+        app.buttons["Eraser"].firstMatch.tap()
+        XCTAssertFalse(app.otherElements["floatingPanel"].exists)
+        drag(CGVector(dx: 0.40, dy: 0.435), CGVector(dx: 0.60, dy: 0.435))
+        shoot("4-half-erased")
+        app.buttons["Undo"].firstMatch.tap()
+        shoot("5-erase-undone")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    func testToolbarSidesAndPanel() {
         app.buttons["Pen"].firstMatch.tap()
         let screen = app.frame
-        dock("Move toolbar", "Top Right")
-        dock("Move panel", "Bottom Right")
         let toolbar = app.otherElements["floatingToolbar"].firstMatch
         let panel = app.otherElements["floatingPanel"].firstMatch
-        shoot("4-toolbar-top-right")
-        XCTAssertLessThan(toolbar.frame.midY, screen.midY)
-        XCTAssertGreaterThan(toolbar.frame.midX, screen.midX)
-        XCTAssertGreaterThan(panel.frame.midX, screen.midX)
-        XCTAssertGreaterThan(panel.frame.maxY, screen.midY)
+        for side in ["Left", "Right", "Top", "Bottom"] {
+            moveToolbar(to: side)
+            shoot("6-toolbar-\(side.lowercased())")
+            let frame = toolbar.frame
+            XCTAssertFalse(panel.frame.intersects(frame), side)
+            switch side {
+            case "Left":
+                XCTAssertGreaterThan(frame.height, frame.width)
+                XCTAssertLessThan(frame.maxX, screen.midX)
+            case "Right":
+                XCTAssertGreaterThan(frame.height, frame.width)
+                XCTAssertGreaterThan(frame.minX, screen.midX)
+            case "Top":
+                XCTAssertGreaterThan(frame.width, frame.height)
+                XCTAssertLessThan(frame.maxY, screen.midY)
+            default:
+                XCTAssertGreaterThan(frame.width, frame.height)
+                XCTAssertGreaterThan(frame.minY, screen.midY)
+            }
+        }
 
-        dock("Move toolbar", "Bottom Left")
-        dock("Move panel", "Top Left")
-        shoot("5-toolbar-bottom-left")
-        XCTAssertGreaterThan(toolbar.frame.midY, screen.midY)
-        XCTAssertLessThan(panel.frame.midX, screen.midX)
-        XCTAssertFalse(panel.frame.intersects(toolbar.frame))
+        // Drag the panel by its title to the upper right.
+        let start = panel.frame
+        touch(panel, 0.35, 0.04)
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.2)))
+        shoot("7-panel-dragged")
+        XCTAssertGreaterThan(panel.frame.midX, start.midX + 200)
+        XCTAssertLessThan(panel.frame.minY, start.minY - 50)
 
-        dock("Move toolbar", "Bottom Center")
-        dock("Move panel", "Bottom Left")
+        // Hide it while writing, then bring it back.
+        app.buttons["Hide panel"].firstMatch.tap()
+        XCTAssertFalse(panel.exists)
+        write()
+        shoot("8-panel-hidden")
+        app.buttons["Show panel"].firstMatch.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
     }
 
     func testAutoSizeAndTranslator() {

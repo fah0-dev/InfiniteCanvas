@@ -16,8 +16,11 @@ jobs:
         include:
           - name: highlighter-colors
             only: InfiniteCanvasUITests/BoardUITests/testHighlighterAndColors
-          - name: unit-docking
-            only: InfiniteCanvasTests -only-testing:InfiniteCanvasUITests/BoardUITests/testDocking
+          - name: unit-toolbar-eraser
+            only: InfiniteCanvasTests/CanvasTests -only-testing:InfiniteCanvasUITests/BoardUITests/testToolbarSidesAndPanel -only-testing:InfiniteCanvasUITests/BoardUITests/testEraser
+          # Measured the way the app is shipped, with compiler optimizations.
+          - name: performance
+            only: InfiniteCanvasTests/PerformanceTests -configuration Release ENABLE_TESTABILITY=YES
           - name: size-translator
             only: InfiniteCanvasUITests/BoardUITests/testAutoSizeAndTranslator
     steps:

@@ -9,8 +9,31 @@ struct ExportFile: Identifiable {
     let url: URL
 }
 
+/// Opens a board: reads its file in the background, then shows it.
 struct BoardView: View {
     let item: FileItem
+    @State private var engine: CanvasEngine?
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: Theme.dynamic(0xFDFDFB, 0x141416)).ignoresSafeArea()
+            if let engine {
+                BoardScreen(item: item, engine: engine)
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            guard engine == nil else { return }
+            let document = await BoardStore.shared.openDocument(id: item.itemID)
+            engine = CanvasEngine(boardID: item.itemID, document: document)
+        }
+    }
+}
+
+private struct BoardScreen: View {
+    let item: FileItem
+    let engine: CanvasEngine
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -18,10 +41,8 @@ struct BoardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("fingerDrawing") private var fingerDrawing = false
     @AppStorage("handwritingEnhancer") private var enhancesHandwriting = true
-    @AppStorage(DockPosition.toolbarKey) private var toolbarDock: DockPosition = .bottomCenter
-    @AppStorage(DockPosition.panelKey) private var panelDock: DockPosition = .bottomLeft
+    @AppStorage(ToolbarEdge.key) private var toolbarEdge: ToolbarEdge = .bottom
 
-    @State private var engine: CanvasEngine
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotos = false
     @State private var showFiles = false
@@ -29,12 +50,6 @@ struct BoardView: View {
     @State private var exportFile: ExportFile?
     @State private var translation: TranslationRequest?
     @State private var errorMessage: String?
-
-    init(item: FileItem) {
-        self.item = item
-        let document = BoardStore.shared.loadDocument(id: item.itemID)
-        _engine = State(initialValue: CanvasEngine(boardID: item.itemID, document: document))
-    }
 
     var body: some View {
         ZStack {
@@ -53,16 +68,18 @@ struct BoardView: View {
                     onZoomToFit: { engine.zoomToFit() },
                     onTranslate: openTranslator
                 )
-                if toolbarDock.isTop { toolbar }
-                if panelDock.isTop {
+                ZStack {
+                    FloatingToolbar(engine: engine) { showImageSource = true }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: toolbarEdge.alignment)
+                    ZoomControls(engine: engine)
+                        .padding(.bottom, toolbarEdge == .bottom ? Self.rowSpace : 0)
+                        .frame(
+                            maxWidth: .infinity,
+                            maxHeight: .infinity,
+                            alignment: toolbarEdge == .right ? .bottomLeading : .bottomTrailing
+                        )
                     contextualPanel
-                        .frame(maxWidth: .infinity, alignment: panelDock.alignment)
-                        .layoutPriority(1)
                 }
-                Spacer(minLength: 0)
-                bottomRow
-                    .layoutPriority(1)
-                if !toolbarDock.isTop { toolbar }
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
@@ -99,9 +116,9 @@ struct BoardView: View {
             engine.fingerDraws = fingerDrawing
             engine.enhancesHandwriting = enhancesHandwriting
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.2))
+                try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { break }
-                autosave()
+                await autosave()
             }
         }
         .onChange(of: fingerDrawing) { _, newValue in
@@ -117,15 +134,13 @@ struct BoardView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
                 engine.commitTextEditing()
-                saveNow(generateThumbnail: true)
+                saveNow()
             }
         }
         .onDisappear {
             engine.commitTextEditing()
-            saveNow(generateThumbnail: true)
+            saveNow()
         }
-        .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -139,25 +154,9 @@ struct BoardView: View {
 
     // MARK: Floating bars
 
-    private var toolbar: some View {
-        FloatingToolbar(engine: engine) { showImageSource = true }
-            .frame(maxWidth: .infinity, alignment: toolbarDock.alignment)
-    }
-
-    /// The zoom controls stay in the bottom right corner; a panel docked there stacks above them.
-    private var bottomRow: some View {
-        ZStack(alignment: .bottom) {
-            HStack(alignment: .bottom, spacing: 12) {
-                if panelDock == .bottomLeft { contextualPanel }
-                Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 12) {
-                    if panelDock == .bottomRight { contextualPanel }
-                    ZoomControls(engine: engine)
-                }
-            }
-            if panelDock == .bottomCenter { contextualPanel }
-        }
-    }
+    /// Height or width a tool bar takes up, including the gap next to it.
+    private static let rowSpace: CGFloat = 70
+    private static let columnSpace: CGFloat = 62
 
     private func openTranslator() {
         engine.commitTextEditing()
@@ -167,12 +166,20 @@ struct BoardView: View {
     @ViewBuilder
     private var contextualPanel: some View {
         if engine.activeTool.isInkTool {
-            PenPanel(engine: engine)
-        } else if engine.activeTool == .eraser {
-            EraserHintPanel()
+            PenPanel(engine: engine, startInsets: panelInsets)
         } else if !engine.selection.isEmpty {
-            PropertiesPanel(engine: engine, onTranslate: openTranslator)
+            PropertiesPanel(engine: engine, startInsets: panelInsets, onTranslate: openTranslator)
         }
+    }
+
+    /// Until it is dragged, a panel sits in the bottom left corner, clear of the other bars there.
+    private var panelInsets: EdgeInsets {
+        EdgeInsets(
+            top: 0,
+            leading: toolbarEdge == .left ? Self.columnSpace : 0,
+            bottom: toolbarEdge == .bottom ? Self.rowSpace : (toolbarEdge == .right ? 54 : 0),
+            trailing: 0
+        )
     }
 
     private var errorBinding: Binding<Bool> {
@@ -184,36 +191,31 @@ struct BoardView: View {
 
     // MARK: Autosave
 
-    private func autosave() {
+    /// Runs every couple of seconds while drawing, so it only copies the board (which is instant) and
+    /// leaves the work to a background queue. The file list and its preview picture are updated when
+    /// the board is closed: doing that here used to stop the pencil for a moment every time.
+    private func autosave() async {
         guard engine.consumeDirty() else { return }
-        let document = engine.snapshotDocument()
-        BoardStore.shared.saveDocument(document, id: item.itemID)
-        writeThumbnail(for: document.elements)
-        item.updatedAt = .now
-        try? modelContext.save()
+        await BoardStore.shared.saveDocument(engine.snapshotDocument(), id: item.itemID)
     }
 
-    private func saveNow(generateThumbnail: Bool) {
-        let document = engine.snapshotDocument()
-        BoardStore.shared.saveDocumentImmediately(document, id: item.itemID)
-        _ = engine.consumeDirty()
-        if generateThumbnail {
-            writeThumbnail(for: document.elements)
+    private func saveNow() {
+        if engine.consumeDirty() {
+            BoardStore.shared.saveDocumentImmediately(engine.snapshotDocument(), id: item.itemID)
+        } else {
+            BoardStore.shared.finishSaving()
         }
+        ColorUsageStore.shared.save()
+        guard engine.thumbnailIsOutdated else { return }
+        engine.thumbnailIsOutdated = false
+        writeThumbnail(for: engine.elements)
         item.updatedAt = .now
         try? modelContext.save()
-    }
-
-    private func writeThumbnail(for elements: [BoardElement]) {
-        let image = BoardRenderer.thumbnail(elements: elements, isDark: colorScheme == .dark)
-        if let name = BoardStore.shared.saveThumbnail(image, for: item.itemID, previousName: item.thumbnailName) {
-            item.thumbnailName = name
-        }
     }
 
     private func saveAndClose() {
         engine.commitTextEditing()
-        saveNow(generateThumbnail: true)
+        saveNow()
         dismiss()
     }
 

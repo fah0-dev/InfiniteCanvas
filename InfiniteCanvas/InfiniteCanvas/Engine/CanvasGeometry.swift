@@ -106,16 +106,17 @@ enum CanvasGeometry {
         return hypot(point.x - closest.x, point.y - closest.y)
     }
 
-    static func distanceToPolyline(_ point: CGPoint, points: [CGPoint]) -> CGFloat {
-        guard !points.isEmpty else { return .greatestFiniteMagnitude }
+    /// Whether a point is within `distance` of a line through `points`.
+    static func isPoint(_ point: CGPoint, within distance: CGFloat, of points: [InkPoint]) -> Bool {
+        guard let first = points.first else { return false }
         if points.count == 1 {
-            return hypot(point.x - points[0].x, point.y - points[0].y)
+            return hypot(point.x - first.x, point.y - first.y) <= distance
         }
-        var best = CGFloat.greatestFiniteMagnitude
-        for index in 1..<points.count {
-            best = min(best, distanceToSegment(point, points[index - 1], points[index]))
+        for index in 1..<points.count
+        where distanceToSegment(point, points[index - 1].point, points[index].point) <= distance {
+            return true
         }
-        return best
+        return false
     }
 
     static func hitTest(_ point: CGPoint, element: BoardElement, tolerance: CGFloat) -> Bool {
@@ -127,7 +128,9 @@ enum CanvasGeometry {
                 ? element.style.strokeWidth * 0.45
                 : element.style.strokeWidth * 0.5
             let threshold = max(halfStroke, tolerance)
-            return distanceToPolyline(local, points: element.points.map(\.point)) <= threshold
+            // Nearly every stroke on a full board is ruled out here without looking at its points.
+            guard box.insetBy(dx: -threshold, dy: -threshold).contains(local) else { return false }
+            return isPoint(local, within: threshold, of: element.points)
         case .line, .arrow:
             guard element.points.count >= 2 else { return false }
             let threshold = element.style.strokeWidth * 0.5 + tolerance
@@ -143,6 +146,31 @@ enum CanvasGeometry {
             return element
         }
         return nil
+    }
+
+    /// The topmost elements under a pointer moving from one place to another.
+    static func elementsTouched(
+        from start: CGPoint,
+        to end: CGPoint,
+        elements: [BoardElement],
+        tolerance: CGFloat
+    ) -> [BoardElement] {
+        guard tolerance > 0 else { return [] }
+        let sweep = normalizedRect(start, end).insetBy(dx: -tolerance, dy: -tolerance)
+        var candidates = Array(elements.reversed().filter { element in
+            let margin = element.style.strokeWidth / 2
+            return boundingBox(of: element).insetBy(dx: -margin, dy: -margin).intersects(sweep)
+        })
+        var touched: [BoardElement] = []
+        let steps = min(max(Int((hypot(end.x - start.x, end.y - start.y) / tolerance).rounded(.up)), 1), 64)
+        for step in 1...steps where !candidates.isEmpty {
+            let t = CGFloat(step) / CGFloat(steps)
+            let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+            if let index = candidates.firstIndex(where: { hitTest(point, element: $0, tolerance: tolerance) }) {
+                touched.append(candidates.remove(at: index))
+            }
+        }
+        return touched
     }
 
     // MARK: Selection handles

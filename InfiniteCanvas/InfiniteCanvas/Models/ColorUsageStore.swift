@@ -23,6 +23,7 @@ final class ColorUsageStore {
 
     @ObservationIgnored private let storage: UserDefaults
     private var entries: [String: [Entry]] = [:]
+    @ObservationIgnored private var unsaved: Set<String> = []
     private static let maxEntries = 48
 
     init(storage: UserDefaults) {
@@ -51,9 +52,17 @@ final class ColorUsageStore {
             }
         }
         entries[slot.rawValue] = list
-        if let data = try? JSONEncoder().encode(list) {
-            storage.set(data, forKey: Self.key(slot))
+        unsaved.insert(slot.rawValue)
+    }
+
+    /// Writes the counts to disk. Called with the board's own saves instead of after every stroke.
+    func save() {
+        for slot in [Slot.ink, .highlighter] where unsaved.contains(slot.rawValue) {
+            if let data = try? JSONEncoder().encode(entries[slot.rawValue] ?? []) {
+                storage.set(data, forKey: Self.key(slot))
+            }
         }
+        unsaved = []
     }
 
     /// Most used first; the built-in colors fill the remaining places until there is enough history.
