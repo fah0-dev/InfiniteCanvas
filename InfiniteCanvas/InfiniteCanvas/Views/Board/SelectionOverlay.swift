@@ -58,6 +58,7 @@ final class SelectionOverlay: UIView {
             return
         }
         let single = selected.count == 1 ? selected.first : nil
+        let hasLocked = selected.contains(where: \.isLocked)
 
         // Outline of each selected element, the same thickness at any zoom.
         let outlinePath = CGMutablePath()
@@ -67,6 +68,7 @@ final class SelectionOverlay: UIView {
         }
         outlines.path = outlinePath
         outlines.lineWidth = single == nil ? 1 : 1.5
+        outlines.lineDashPattern = hasLocked ? [6, 4] : nil
         outlines.strokeColor = color.withAlphaComponent(single == nil ? 0.45 : 0.9).cgColor
 
         let box = CanvasGeometry.boundingBox(of: selected)

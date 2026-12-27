@@ -1,10 +1,6 @@
 import UIKit
 
 /// The pen, highlighter or finger stroke being drawn right now, in world coordinates.
-///
-/// Builds its Core Graphics paths and bounding box incrementally as samples arrive, so extending and
-/// painting a live stroke at 240Hz is O(1) per sample and never evicts finished strokes from
-/// `StrokePathCache`.
 struct LiveStroke {
     fileprivate final class IncrementalBuilder {
         static let penSteps: CGFloat = 6
@@ -34,11 +30,9 @@ struct LiveStroke {
             worldBox = CGRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
 
             if isHighlighter {
-                if let prev = previousBeforeA {
-                    let prevMid = CGPoint(x: (prev.x + a.point.x) * 0.5, y: (prev.y + a.point.y) * 0.5)
+                if previousBeforeA != nil {
                     let nextMid = CGPoint(x: (a.point.x + b.point.x) * 0.5, y: (a.point.y + b.point.y) * 0.5)
                     markerSpine.addQuadCurve(to: nextMid, control: a.point)
-                    _ = prevMid
                 } else {
                     markerSpine.move(to: a.point)
                     let mid = CGPoint(x: (a.point.x + b.point.x) * 0.5, y: (a.point.y + b.point.y) * 0.5)
@@ -99,14 +93,12 @@ struct LiveStroke {
         return builder.worldBox.insetBy(dx: -margin, dy: -margin)
     }
 
-    /// The element this stroke becomes when it ends.
     var element: BoardElement? {
         var element = CanvasGeometry.strokeElement(worldPoints: samples, style: style)
         element?.id = id
         return element
     }
 
-    /// Draws a live pen stroke directly in world space using its O(1) incremental paths.
     fileprivate func drawPen(in context: CGContext, isDark: Bool) {
         guard !samples.isEmpty else { return }
         let color = style.stroke.adapted(forDarkMode: isDark).uiColor
@@ -133,40 +125,42 @@ struct LiveStroke {
     }
 }
 
-/// Paints the board with Core Graphics: paper, optional dot grid, every element through the camera
-/// transform and the in-progress shape or ink stroke.
-///
-/// Painting is the most expensive thing the app does, so this view does as little of it as possible:
-/// - `sync()` checks `elementsRevision` in O(1) and diffs `SceneChange` only when elements mutated.
-/// - Live pen strokes build their `CGPath` incrementally in O(1) without copying `scene.elements`.
-/// - While panning and zooming a full board, the finished picture is moved and scaled by the GPU and
-///   repainted a few times a second, then once more, sharp, when the movement stops.
+/// Paints the board with Core Graphics: paper pattern, committed elements, active live stroke or draft
+/// shape, and transient fading laser pointer trails.
 final class BoardSurfaceView: UIView {
-    /// The state of the board that is painted, or about to be.
     private struct Scene {
         var elements: [BoardElement]
         var elementsRevision: UInt64
+        var studyStateRevision: UInt64
+        var revealedStudyTapes: Set<UUID>
         var camera: Camera
-        var gridEnabled: Bool
+        var paperStyle: PaperStyle
         var isDark: Bool
         var size: CGSize
+    }
+
+    private struct LaserSample {
+        let point: CGPoint
+        let timestamp: CFTimeInterval
     }
 
     var engine: CanvasEngine?
     private var scene: Scene?
 
-    /// A repaint that takes longer than this is too slow to do for every frame of a gesture.
     private static let frameBudget: CFTimeInterval = 0.010
+    private static let laserLifetime: CFTimeInterval = 1.3
     private var fullPaintDuration: CFTimeInterval = 0
     private var lastFullPaint: CFTimeInterval = 0
     private var settleTimer: Timer?
+
+    private var laserStrokes: [[LaserSample]] = []
+    private var laserDisplayLink: CADisplayLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = true
         isUserInteractionEnabled = false
         contentMode = .redraw
-        // Every color in the app is sRGB; the default on wide-color iPads takes twice the memory.
         layer.contentsFormat = .RGBA8Uint
     }
 
@@ -177,23 +171,24 @@ final class BoardSurfaceView: UIView {
 
     deinit {
         settleTimer?.invalidate()
+        laserDisplayLink?.invalidate()
     }
 
     // MARK: Following the board
 
-    /// Brings the picture up to date with the engine. O(1) when nothing changed, so call it freely.
     func sync() {
         guard let engine, bounds.width > 0, bounds.height > 0 else { return }
         let isDark = traitCollection.userInterfaceStyle == .dark
-        guard let painted = scene, painted.isDark == isDark, painted.gridEnabled == engine.gridEnabled,
+        guard let painted = scene,
+              painted.isDark == isDark,
+              painted.paperStyle == engine.paperStyle,
+              painted.studyStateRevision == engine.studyStateRevision,
               painted.size == bounds.size else {
             repaintAll()
             return
         }
 
         if painted.elementsRevision != engine.elementsRevision {
-            // If the view currently carries a GPU camera transform, settle completely so dirty rects
-            // are never computed against a stale camera.
             if painted.camera != engine.camera || !transform.isIdentity {
                 repaintAll()
                 return
@@ -228,7 +223,6 @@ final class BoardSurfaceView: UIView {
         }
     }
 
-    /// Makes sure the picture is painted for the current camera and not just moved into place.
     private func settle() {
         guard let engine, let scene, scene.camera != engine.camera || !transform.isIdentity else { return }
         repaintAll()
@@ -241,8 +235,10 @@ final class BoardSurfaceView: UIView {
         scene = Scene(
             elements: engine.elements,
             elementsRevision: engine.elementsRevision,
+            studyStateRevision: engine.studyStateRevision,
+            revealedStudyTapes: engine.revealedTapeIDs,
             camera: engine.camera,
-            gridEnabled: engine.gridEnabled,
+            paperStyle: engine.paperStyle,
             isDark: traitCollection.userInterfaceStyle == .dark,
             size: bounds.size
         )
@@ -259,7 +255,6 @@ final class BoardSurfaceView: UIView {
         if area.intersects(bounds) { setNeedsDisplay(area.intersection(bounds).integral) }
     }
 
-    /// Moves and scales the picture painted for one camera to where another camera shows it.
     private func showPicture(from old: Camera, at new: Camera) {
         guard old.zoom > 0, new.zoom.isFinite else { return }
         let scale = new.zoom / old.zoom
@@ -272,7 +267,7 @@ final class BoardSurfaceView: UIView {
         )
     }
 
-    // MARK: Things being drawn
+    // MARK: Live strokes & Draft shapes
 
     var draftElement: BoardElement? {
         didSet {
@@ -291,7 +286,6 @@ final class BoardSurfaceView: UIView {
         repaintLiveStroke()
     }
 
-    /// Extends the live stroke in O(1) per sample and repaints only the newly moved tip segment.
     func extendLiveStroke(with samples: [(point: CGPoint, pressure: CGFloat)]) {
         guard var stroke = liveStroke, let engine, engine.camera.zoom > 0 else { return }
         let minimumStep = 0.65 / engine.camera.zoom
@@ -308,10 +302,7 @@ final class BoardSurfaceView: UIView {
 
         let tail = stroke.samples.suffix(added + 3)
         guard let first = tail.first?.point else { return }
-        var minX = first.x
-        var maxX = first.x
-        var minY = first.y
-        var maxY = first.y
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
         for item in tail {
             minX = min(minX, item.point.x)
             maxX = max(maxX, item.point.x)
@@ -319,9 +310,7 @@ final class BoardSurfaceView: UIView {
             maxY = max(maxY, item.point.y)
         }
         let margin = stroke.style.strokeWidth + 4 / engine.camera.zoom
-        let area = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-            .insetBy(dx: -margin, dy: -margin)
-        repaint(area)
+        repaint(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -margin, dy: -margin))
     }
 
     func extendLiveStroke(with points: [CGPoint]) {
@@ -339,6 +328,67 @@ final class BoardSurfaceView: UIView {
         repaint(stroke.paintedWorldBounds)
     }
 
+    // MARK: Laser pointer
+
+    func beginLaserStroke(at worldPoint: CGPoint) {
+        settle()
+        laserStrokes.append([LaserSample(point: worldPoint, timestamp: CACurrentMediaTime())])
+        startLaserLinkIfNeeded()
+        repaintLaserPoint(worldPoint)
+    }
+
+    func extendLaserStroke(with worldPoints: [CGPoint]) {
+        guard !laserStrokes.isEmpty else { return }
+        let now = CACurrentMediaTime()
+        let lastIndex = laserStrokes.count - 1
+        let prev = laserStrokes[lastIndex].last?.point
+        for pt in worldPoints where pt.x.isFinite && pt.y.isFinite {
+            laserStrokes[lastIndex].append(LaserSample(point: pt, timestamp: now))
+        }
+        if let first = prev ?? worldPoints.first {
+            var box = CGRect(x: first.x, y: first.y, width: 1, height: 1)
+            for pt in worldPoints { box = box.union(CGRect(x: pt.x, y: pt.y, width: 1, height: 1)) }
+            let margin = 20 / max(engine?.camera.zoom ?? 1, 0.1)
+            repaint(box.insetBy(dx: -margin, dy: -margin))
+        }
+        startLaserLinkIfNeeded()
+    }
+
+    private func repaintLaserPoint(_ pt: CGPoint) {
+        let margin = 20 / max(engine?.camera.zoom ?? 1, 0.1)
+        repaint(CGRect(x: pt.x - margin, y: pt.y - margin, width: margin * 2, height: margin * 2))
+    }
+
+    private func startLaserLinkIfNeeded() {
+        guard laserDisplayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(stepLaser))
+        link.add(to: .main, forMode: .common)
+        laserDisplayLink = link
+    }
+
+    @objc private func stepLaser() {
+        let now = CACurrentMediaTime()
+        var dirtyArea: CGRect = .null
+        for stroke in laserStrokes {
+            for sample in stroke {
+                let sampleBox = CGRect(x: sample.point.x, y: sample.point.y, width: 1, height: 1)
+                dirtyArea = dirtyArea.isNull ? sampleBox : dirtyArea.union(sampleBox)
+            }
+        }
+        laserStrokes = laserStrokes.compactMap { stroke in
+            let kept = stroke.filter { now - $0.timestamp < Self.laserLifetime }
+            return kept.isEmpty ? nil : kept
+        }
+        if !dirtyArea.isNull {
+            let margin = 22 / max(engine?.camera.zoom ?? 1, 0.1)
+            repaint(dirtyArea.insetBy(dx: -margin, dy: -margin))
+        }
+        if laserStrokes.isEmpty {
+            laserDisplayLink?.invalidate()
+            laserDisplayLink = nil
+        }
+    }
+
     // MARK: Painting
 
     override func draw(_ rect: CGRect) {
@@ -349,8 +399,8 @@ final class BoardSurfaceView: UIView {
         Theme.canvasColor(isDark: scene.isDark).setFill()
         context.fill(rect)
 
-        if scene.gridEnabled {
-            drawGrid(in: context, rect: rect, camera: camera, isDark: scene.isDark)
+        if scene.paperStyle != .blank {
+            BoardRenderer.drawPaperPattern(scene.paperStyle, in: context, screenRect: rect, camera: camera, isDark: scene.isDark)
         }
 
         context.saveGState()
@@ -365,13 +415,12 @@ final class BoardSurfaceView: UIView {
         let options = RenderOptions(
             isDark: scene.isDark,
             visibleRect: visibleWorld,
-            detail: camera.zoom
+            detail: camera.zoom,
+            revealedStudyTapes: scene.revealedStudyTapes
         )
 
         if let stroke = liveStroke, !stroke.samples.isEmpty {
             if stroke.style.isHighlighter, let liveElement = stroke.element {
-                // Blend a live highlighter pass with any immediately preceding passes of the same marker
-                // without copying the whole `scene.elements` array.
                 var splitIndex = scene.elements.count
                 while splitIndex > 0, SceneChange.isSameMarker(scene.elements[splitIndex - 1], liveElement) {
                     splitIndex -= 1
@@ -395,6 +444,10 @@ final class BoardSurfaceView: UIView {
         if let draftElement {
             BoardRenderer.draw(element: draftElement, in: context, options: options)
         }
+
+        if !laserStrokes.isEmpty {
+            drawLaserTrails(in: context, zoom: camera.zoom)
+        }
         context.restoreGState()
 
         let screenArea = bounds.width * bounds.height
@@ -404,29 +457,35 @@ final class BoardSurfaceView: UIView {
         }
     }
 
-    private func drawGrid(in context: CGContext, rect: CGRect, camera: Camera, isDark: Bool) {
-        guard camera.zoom.isFinite, camera.zoom > 0 else { return }
-        var spacing = CanvasGeometry.gridSpacing
-        while spacing * camera.zoom < 18, spacing < 1_000_000 {
-            spacing *= 2
-        }
-        let step = spacing * camera.zoom
-        guard step.isFinite, step >= 4 else { return }
-        let radius: CGFloat = 1.15
-        let offsetX = -camera.origin.x * camera.zoom
-        let offsetY = -camera.origin.y * camera.zoom
-        let startX = offsetX + ((rect.minX - radius - offsetX) / step).rounded(.down) * step
-        let startY = offsetY + ((rect.minY - radius - offsetY) / step).rounded(.down) * step
-        guard startX.isFinite, startY.isFinite else { return }
+    private func drawLaserTrails(in context: CGContext, zoom: CGFloat) {
+        let now = CACurrentMediaTime()
+        let glowWidth = 11 / max(zoom, 0.1)
+        let coreWidth = 3.5 / max(zoom, 0.1)
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
 
-        let path = CGMutablePath()
-        for x in stride(from: startX, through: rect.maxX + radius, by: step) {
-            for y in stride(from: startY, through: rect.maxY + radius, by: step) {
-                path.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+        for stroke in laserStrokes where !stroke.isEmpty {
+            let age = now - (stroke.last?.timestamp ?? now)
+            let fade = CGFloat(max(1 - age / Self.laserLifetime, 0))
+            guard fade > 0.01 else { continue }
+
+            let path = CGMutablePath()
+            path.move(to: stroke[0].point)
+            for sample in stroke.dropFirst() {
+                path.addLine(to: sample.point)
             }
+
+            context.setStrokeColor(UIColor(red: 1, green: 0.18, blue: 0.22, alpha: 0.35 * fade).cgColor)
+            context.setLineWidth(glowWidth)
+            context.addPath(path)
+            context.strokePath()
+
+            context.setStrokeColor(UIColor(red: 1, green: 0.35, blue: 0.38, alpha: 0.95 * fade).cgColor)
+            context.setLineWidth(coreWidth)
+            context.addPath(path)
+            context.strokePath()
         }
-        context.setFillColor(Theme.gridDotColor(isDark: isDark).cgColor)
-        context.addPath(path)
-        context.fillPath()
+        context.restoreGState()
     }
 }

@@ -2,26 +2,25 @@ import UIKit
 
 /// Owns the infinite canvas on screen.
 ///
-/// Layers:
-/// - `BoardSurfaceView` paints paper, grid, committed elements and the active live stroke or draft shape.
-/// - `SelectionOverlay` shows selection outlines, handles and marquee using lightweight `CAShapeLayer`s.
-///
-/// Input separation (true palm rejection across every tool):
-/// - `PencilStrokeRecognizer` (`allowedTouchTypes = [.pencil]`) handles all Apple Pencil input directly
-///   at 240Hz with hardware pressure—pen, highlighter, eraser, selection, shapes and text—completely
-///   isolated from any resting palm or finger touches, with no `PKCanvasView` Metal/re-entrancy overhead.
-/// - `UIPinchGestureRecognizer`, `twoFingerPan`, `pointerPan` and tap recognizers accept `.direct`
-///   finger touches only and automatically yield whenever the Apple Pencil touches down.
+/// Features:
+/// - 240Hz Apple Pencil recognizer completely isolated from palm/finger touches across every tool.
+/// - Hold-to-Snap Shape: holding the pencil or finger steady for 0.42s at the end of a stroke snaps
+///   lines, circles, rectangles, triangles and diamonds into crisp geometric shapes.
+/// - Two-finger tap to Undo, three-finger tap to Redo.
+/// - Study Tape tap-to-reveal for active recall, and transient fading Laser Pointer trails.
 final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
     let engine: CanvasEngine
     let surface = BoardSurfaceView()
     private let overlay = SelectionOverlay()
+    var onOpenModal: (StructuredModalTarget) -> Void = { _ in }
 
     private let pinchGesture = UIPinchGestureRecognizer()
     private let twoFingerPan = UIPanGestureRecognizer()
     private let pointerPan = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
     private let doubleTapGesture = UITapGestureRecognizer()
+    private let twoFingerTap = UITapGestureRecognizer()
+    private let threeFingerTap = UITapGestureRecognizer()
     private let pencilStroke = PencilStrokeRecognizer()
 
     private enum Interaction {
@@ -34,6 +33,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         case marquee(startWorld: CGPoint)
         case erasing
         case fingerDrawing
+        case laserPointing
     }
 
     private var interaction: Interaction = .idle
@@ -42,7 +42,12 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
     private var lastErasePoint: CGPoint?
     private var marqueeWorld: CGRect?
 
-    /// Tracks Apple Pencil tap distance & double-tap timing so Pencil taps feel instant (0ms delay).
+    /// Hold-to-Snap shape state while drawing a freehand stroke.
+    private var holdTimer: Timer?
+    private var lastStrokeMoveScreen: CGPoint = .zero
+    private var snappedFromHold: (shape: BoardElement, lineOrigin: CGPoint?)?
+
+    /// Tracks Apple Pencil tap distance & double-tap timing so Pencil taps feel instant.
     private var pencilStartScreen: CGPoint = .zero
     private var pencilMaxTravel: CGFloat = 0
     private var lastPencilTapTime: CFTimeInterval = 0
@@ -70,9 +75,12 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    deinit {
+        holdTimer?.invalidate()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        // Not `frame`: the surface may be showing a moved and scaled picture.
         surface.bounds = CGRect(origin: .zero, size: bounds.size)
         surface.center = CGPoint(x: bounds.midX, y: bounds.midY)
         overlay.frame = bounds
@@ -121,6 +129,18 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
 
         tapGesture.require(toFail: doubleTapGesture)
 
+        twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
+        twoFingerTap.numberOfTouchesRequired = 2
+        twoFingerTap.allowedTouchTypes = directOnly
+        twoFingerTap.delegate = self
+        addGestureRecognizer(twoFingerTap)
+
+        threeFingerTap.addTarget(self, action: #selector(handleThreeFingerTap(_:)))
+        threeFingerTap.numberOfTouchesRequired = 3
+        threeFingerTap.allowedTouchTypes = directOnly
+        threeFingerTap.delegate = self
+        addGestureRecognizer(threeFingerTap)
+
         pencilStroke.addTarget(self, action: #selector(handlePencilStroke(_:)))
         pencilStroke.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         pencilStroke.delaysTouchesBegan = false
@@ -130,14 +150,18 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(pencilStroke)
     }
 
-    /// Pushes engine state into the surface and selection overlay.
     func refreshFromEngine() {
-        // Read everything the surface draws, so SwiftUI calls updateUIView when external controls mutate it.
-        _ = (engine.elements, engine.selection, engine.camera, engine.gridEnabled, engine.editingTextID)
+        _ = (
+            engine.elements,
+            engine.selection,
+            engine.camera,
+            engine.paperStyle,
+            engine.editingTextID,
+            engine.revealedTapeIDs
+        )
         syncBoard()
     }
 
-    /// Shows the engine's current state. Both layers skip whatever has not changed in O(1).
     private func syncBoard() {
         surface.sync()
         overlay.update(
@@ -148,7 +172,6 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         )
     }
 
-    /// Cancels any active finger/palm interaction the instant Apple Pencil touches the screen.
     private func cancelFingerGesturesForPencil() {
         switch interaction {
         case .idle:
@@ -162,21 +185,72 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    // MARK: Hold-to-Snap Shape
+
+    private func resetHoldTimer() {
+        holdTimer?.invalidate()
+        holdTimer = nil
+    }
+
+    private func armHoldToSnap(at screenPoint: CGPoint) {
+        guard engine.holdToSnapShapes, snappedFromHold == nil else { return }
+        if hypot(screenPoint.x - lastStrokeMoveScreen.x, screenPoint.y - lastStrokeMoveScreen.y) < 4,
+           holdTimer != nil {
+            return
+        }
+        lastStrokeMoveScreen = screenPoint
+        holdTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.42, repeats: false) { [weak self] _ in
+            self?.trySnapHeldStroke()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        holdTimer = timer
+    }
+
+    private func trySnapHeldStroke() {
+        holdTimer = nil
+        guard engine.holdToSnapShapes,
+              snappedFromHold == nil,
+              let live = surface.liveStroke,
+              live.samples.count >= 6 else { return }
+        let minWorldLength = 34 / max(engine.camera.zoom, 0.1)
+        guard let recognized = ShapeRecognizer.recognize(
+            worldPoints: live.samples,
+            style: live.style,
+            minimumWorldLength: minWorldLength
+        ) else { return }
+
+        let lineStart = recognized.kind == .line ? live.samples.first?.point : nil
+        _ = surface.endLiveStroke()
+        snappedFromHold = (recognized, lineStart)
+        surface.draftElement = recognized
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func updateSnappedShapeIfNeeded(at screenPoint: CGPoint) {
+        guard let current = snappedFromHold, let startWorld = current.lineOrigin else { return }
+        let endWorld = engine.paperStyle == .squared
+            ? CanvasGeometry.snapped(engine.camera.worldPoint(for: screenPoint))
+            : engine.camera.worldPoint(for: screenPoint)
+        let updated = CanvasGeometry.makeElement(tool: .line, from: startWorld, to: endWorld, style: current.shape.style)
+        snappedFromHold = (updated, startWorld)
+        surface.draftElement = updated
+    }
+
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === pencilStroke {
             return touch.type == .pencil
         }
-        // Reject all finger touches while Apple Pencil is actively on the glass.
         if pencilStroke.isTrackingPencil || touch.type != .direct {
             return false
         }
-        if gestureRecognizer === pinchGesture || gestureRecognizer === twoFingerPan {
+        if gestureRecognizer === pinchGesture || gestureRecognizer === twoFingerPan
+            || gestureRecognizer === twoFingerTap || gestureRecognizer === threeFingerTap {
             return touch.majorRadius <= 60
         }
         if gestureRecognizer === pointerPan || gestureRecognizer === tapGesture || gestureRecognizer === doubleTapGesture {
-            // Broad contacts are palms resting on the glass.
             if touch.majorRadius > 36 { return false }
             return true
         }
@@ -188,7 +262,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         return navigation.contains(ObjectIdentifier(gestureRecognizer)) && navigation.contains(ObjectIdentifier(otherGestureRecognizer))
     }
 
-    // MARK: Camera gestures
+    // MARK: Camera & Multi-finger gestures
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         guard !pencilStroke.isTrackingPencil else { return }
@@ -219,7 +293,19 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    // MARK: Finger tap gestures
+    @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
+        guard !pencilStroke.isTrackingPencil, gesture.state == .ended else { return }
+        engine.undo()
+        syncBoard()
+    }
+
+    @objc private func handleThreeFingerTap(_ gesture: UITapGestureRecognizer) {
+        guard !pencilStroke.isTrackingPencil, gesture.state == .ended else { return }
+        engine.redo()
+        syncBoard()
+    }
+
+    // MARK: Tap & Double-Tap gestures
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         guard !pencilStroke.isTrackingPencil else { return }
@@ -240,6 +326,15 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         let world = engine.camera.worldPoint(for: screenPoint)
         let tool = engine.activeTool
 
+        // Tapping a Study Tape mask toggles reveal/cover immediately for smooth active-recall studying.
+        if tool != .eraser,
+           let hit = engine.hitTest(atWorld: world, includeLocked: true),
+           hit.kind == .studyTape {
+            engine.toggleStudyTape(hit.id)
+            syncBoard()
+            return
+        }
+
         if tool.isInkTool {
             if isPencil || engine.fingerDraws {
                 engine.addStroke(worldPoints: [(point: world, pressure: 1)], tool: tool)
@@ -250,18 +345,20 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
 
         switch tool {
         case .selection:
-            if let hit = engine.hitTest(atWorld: world) {
+            if let hit = engine.hitTest(atWorld: world, includeLocked: false) {
                 engine.selectOnly(hit.id)
             } else {
                 engine.clearSelection()
             }
         case .text:
             engine.addText(at: world)
+        case .stickyNote:
+            engine.addStickyNote(at: world)
         case .eraser:
             engine.beginGestureEdit()
             engine.erase(from: world, to: world)
             engine.commitGestureEdit()
-        case .image:
+        case .image, .laser:
             break
         default:
             if tool.isShapeTool {
@@ -276,10 +373,34 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
     private func performDoubleTap(atScreen screenPoint: CGPoint) -> Bool {
         guard engine.editingTextID == nil, engine.activeTool == .selection else { return false }
         let world = engine.camera.worldPoint(for: screenPoint)
-        guard let hit = engine.hitTest(atWorld: world), hit.kind == .text else { return false }
-        engine.beginEditingText(hit.id)
-        syncBoard()
-        return true
+        guard let hit = engine.hitTest(atWorld: world, includeLocked: true) else { return false }
+
+        if hit.isLocked {
+            engine.selectOnly(hit.id)
+            syncBoard()
+            return true
+        }
+        if hit.supportsInlineTextEditing {
+            engine.beginEditingText(hit.id)
+            syncBoard()
+            return true
+        }
+        switch hit.kind {
+        case .table:
+            engine.selectOnly(hit.id)
+            onOpenModal(.table(hit.id))
+            return true
+        case .kpiCard:
+            engine.selectOnly(hit.id)
+            onOpenModal(.kpi(hit.id))
+            return true
+        case .chart:
+            engine.selectOnly(hit.id)
+            onOpenModal(.chart(hit.id))
+            return true
+        default:
+            return false
+        }
     }
 
     // MARK: Unified 240Hz Apple Pencil handler
@@ -287,6 +408,11 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
     @objc private func handlePencilStroke(_ gesture: PencilStrokeRecognizer) {
         let rawSamples = gesture.takeSamples()
         let tool = engine.activeTool
+
+        if tool == .laser {
+            handlePencilLaser(state: gesture.state, rawSamples: rawSamples)
+            return
+        }
 
         if tool.isInkTool {
             handlePencilInk(state: gesture.state, rawSamples: rawSamples, tool: tool)
@@ -313,7 +439,6 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         case .changed:
             guard !rawSamples.isEmpty else { return }
             if case .erasing = interaction {
-                // Feed all 240Hz coalesced points so fast Apple Pencil eraser sweeps never skip thin ink.
                 for sample in rawSamples {
                     pencilMaxTravel = max(pencilMaxTravel, hypot(sample.point.x - pencilStartScreen.x, sample.point.y - pencilStartScreen.y))
                     updatePointerInteraction(at: sample.point)
@@ -350,11 +475,21 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
                 }
                 lastPencilTapTime = now
                 lastPencilTapScreen = endScreen
+
+                let world = engine.camera.worldPoint(for: endScreen)
+                if tool != .eraser,
+                   let hit = engine.hitTest(atWorld: world, includeLocked: true),
+                   hit.kind == .studyTape {
+                    engine.toggleStudyTape(hit.id)
+                    syncBoard()
+                    return
+                }
                 if tool == .text {
-                    engine.addText(at: engine.camera.worldPoint(for: endScreen))
+                    engine.addText(at: world)
+                } else if tool == .stickyNote {
+                    engine.addStickyNote(at: world)
                 } else if tool == .selection {
-                    let world = engine.camera.worldPoint(for: endScreen)
-                    if let hit = engine.hitTest(atWorld: world) {
+                    if let hit = engine.hitTest(atWorld: world, includeLocked: false) {
                         engine.selectOnly(hit.id)
                     } else {
                         engine.clearSelection()
@@ -369,6 +504,22 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func handlePencilLaser(state: UIGestureRecognizer.State, rawSamples: [PencilStrokeRecognizer.Sample]) {
+        let pts = rawSamples.map { engine.camera.worldPoint(for: $0.point) }
+        switch state {
+        case .began:
+            cancelFingerGesturesForPencil()
+            if let first = pts.first {
+                surface.beginLaserStroke(at: first)
+                if pts.count > 1 { surface.extendLaserStroke(with: Array(pts.dropFirst())) }
+            }
+        case .changed, .ended:
+            if !pts.isEmpty { surface.extendLaserStroke(with: pts) }
+        default:
+            break
+        }
+    }
+
     private func handlePencilInk(
         state: UIGestureRecognizer.State,
         rawSamples: [PencilStrokeRecognizer.Sample],
@@ -380,13 +531,27 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         switch state {
         case .began:
             cancelFingerGesturesForPencil()
-            guard let first = samples.first else { return }
+            resetHoldTimer()
+            snappedFromHold = nil
+            guard let first = samples.first, let firstRaw = rawSamples.first else { return }
             if engine.editingTextID != nil { engine.commitTextEditing() }
+            pencilStartScreen = firstRaw.point
+            pencilMaxTravel = 0
+            lastStrokeMoveScreen = firstRaw.point
             surface.beginLiveStroke(LiveStroke(samples: [first], style: engine.styleForNewElement(tool: tool)))
             if samples.count > 1 {
                 surface.extendLiveStroke(with: Array(samples.dropFirst()))
             }
+
         case .changed:
+            if let latestScreen = rawSamples.last?.point {
+                pencilMaxTravel = max(pencilMaxTravel, hypot(latestScreen.x - pencilStartScreen.x, latestScreen.y - pencilStartScreen.y))
+                if snappedFromHold != nil {
+                    updateSnappedShapeIfNeeded(at: latestScreen)
+                    return
+                }
+                armHoldToSnap(at: latestScreen)
+            }
             if surface.liveStroke == nil, let first = samples.first {
                 cancelFingerGesturesForPencil()
                 if engine.editingTextID != nil { engine.commitTextEditing() }
@@ -397,7 +562,28 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             } else {
                 surface.extendLiveStroke(with: samples)
             }
+
         case .ended:
+            resetHoldTimer()
+            if let snapped = snappedFromHold {
+                snappedFromHold = nil
+                surface.draftElement = nil
+                var shape = snapped.shape
+                shape.naturalZoom = engine.camera.zoom
+                engine.finishCreating(shape)
+                syncBoard()
+                return
+            }
+            // Quick Pencil tap on a Study Tape toggles it even while holding the Pen.
+            if pencilMaxTravel < 6, let endScreen = rawSamples.last?.point {
+                let world = engine.camera.worldPoint(for: endScreen)
+                if let tape = engine.hitTest(atWorld: world, includeLocked: true), tape.kind == .studyTape {
+                    _ = surface.endLiveStroke()
+                    engine.toggleStudyTape(tape.id)
+                    syncBoard()
+                    return
+                }
+            }
             if surface.liveStroke == nil, let first = samples.first {
                 cancelFingerGesturesForPencil()
                 if engine.editingTextID != nil { engine.commitTextEditing() }
@@ -409,15 +595,28 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
                 surface.extendLiveStroke(with: samples)
             }
             finishLiveStroke()
+
         default:
+            resetHoldTimer()
+            snappedFromHold = nil
+            surface.draftElement = nil
             _ = surface.endLiveStroke()
         }
     }
 
     private func finishLiveStroke() {
+        resetHoldTimer()
+        if let snapped = snappedFromHold {
+            snappedFromHold = nil
+            surface.draftElement = nil
+            var shape = snapped.shape
+            shape.naturalZoom = engine.camera.zoom
+            engine.finishCreating(shape)
+            syncBoard()
+            return
+        }
         guard let stroke = surface.endLiveStroke(), let element = stroke.element else { return }
         engine.addStrokeElement(element)
-        // In the same frame, so the stroke does not blink between live and finished.
         syncBoard()
     }
 
@@ -450,9 +649,18 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         let world = engine.camera.worldPoint(for: screenPoint)
         let tool = engine.activeTool
 
+        if tool == .laser {
+            interaction = .laserPointing
+            surface.beginLaserStroke(at: world)
+            return
+        }
+
         if tool.isInkTool {
             if engine.fingerDraws {
                 interaction = .fingerDrawing
+                resetHoldTimer()
+                snappedFromHold = nil
+                lastStrokeMoveScreen = screenPoint
                 surface.beginLiveStroke(LiveStroke(points: [world], style: engine.styleForNewElement(tool: tool)))
             } else {
                 interaction = .panning
@@ -469,15 +677,16 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         }
 
         if tool == .selection {
-            if let handle = CanvasGeometry.hitTestHandle(elements: engine.selectedElements, camera: engine.camera, screenPoint: screenPoint) {
+            if !engine.selectionHasLocked,
+               let handle = CanvasGeometry.hitTestHandle(elements: engine.selectedElements, camera: engine.camera, screenPoint: screenPoint) {
                 beginHandleInteraction(handle, world: world)
                 return
             }
-            if let hit = engine.hitTest(atWorld: world) {
-                if !engine.selection.contains(hit.id) {
+            if let hit = engine.hitTest(atWorld: world, includeLocked: false) {
+                if !engine.selection.contains(hit.id) || engine.selectionHasLocked {
                     engine.selectOnly(hit.id)
                 }
-                let snapshot = engine.selectedElements
+                let snapshot = engine.selectedElements.filter { !$0.isLocked }
                 guard !snapshot.isEmpty else {
                     interaction = .idle
                     return
@@ -504,12 +713,11 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             return
         }
 
-        // Text and image tools have no drag action; dragging pans the board.
         interaction = .panning
     }
 
     private func beginHandleInteraction(_ handle: SelectionHandle, world: CGPoint) {
-        let selected = engine.selectedElements
+        let selected = engine.selectedElements.filter { !$0.isLocked }
         guard !selected.isEmpty else { return }
         switch handle {
         case .corner(let corner):
@@ -594,7 +802,15 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             erase(to: world)
 
         case .fingerDrawing:
-            surface.extendLiveStroke(with: [world])
+            if snappedFromHold != nil {
+                updateSnappedShapeIfNeeded(at: screenPoint)
+            } else {
+                armHoldToSnap(at: screenPoint)
+                surface.extendLiveStroke(with: [world])
+            }
+
+        case .laserPointing:
+            surface.extendLaserStroke(with: [world])
         }
     }
 
@@ -603,7 +819,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         interaction = .idle
 
         switch finished {
-        case .idle, .panning:
+        case .idle, .panning, .laserPointing:
             break
 
         case .moving, .resizing, .rotating:
@@ -637,7 +853,10 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             }
 
         case .fingerDrawing:
+            resetHoldTimer()
             if cancelled {
+                snappedFromHold = nil
+                surface.draftElement = nil
                 _ = surface.endLiveStroke()
             } else {
                 finishLiveStroke()

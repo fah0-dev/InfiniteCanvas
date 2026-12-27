@@ -437,4 +437,162 @@ final class CanvasTests: XCTestCase {
         let smoothedHuge = HandwritingEnhancer.smoothed(huge, unit: 0.125)
         XCTAssertLessThanOrEqual(smoothedHuge.points.count, 1510)
     }
+
+    // MARK: Phase 1 — Hold-to-Shape, Locking, Partial Eraser & Paper Styles
+
+    func testShapeRecognizerSnapsLineCircleAndRectangle() {
+        let style = ElementStyle.pen(color: Palette.ink, width: 4)
+
+        let linePts = (0...20).map { i -> (point: CGPoint, pressure: CGFloat) in
+            (CGPoint(x: CGFloat(i) * 12, y: 50 + (i % 2 == 0 ? 0.5 : -0.5)), 1)
+        }
+        XCTAssertEqual(ShapeRecognizer.recognize(worldPoints: linePts, style: style, minimumWorldLength: 30)?.kind, .line)
+
+        let circlePts = (0...40).map { i -> (point: CGPoint, pressure: CGFloat) in
+            let angle = CGFloat(i) / 40 * 2 * .pi
+            return (CGPoint(x: 200 + 80 * cos(angle), y: 200 + 80 * sin(angle)), 1)
+        }
+        XCTAssertEqual(ShapeRecognizer.recognize(worldPoints: circlePts, style: style, minimumWorldLength: 30)?.kind, .ellipse)
+
+        let rectCorners = [CGPoint(x: 0, y: 0), CGPoint(x: 160, y: 0), CGPoint(x: 160, y: 100), CGPoint(x: 0, y: 100), CGPoint(x: 0, y: 0)]
+        var rectPts: [(point: CGPoint, pressure: CGFloat)] = []
+        for idx in 0..<4 {
+            for step in 0..<10 {
+                let t = CGFloat(step) / 10
+                let p = CGPoint(
+                    x: rectCorners[idx].x + (rectCorners[idx + 1].x - rectCorners[idx].x) * t,
+                    y: rectCorners[idx].y + (rectCorners[idx + 1].y - rectCorners[idx].y) * t
+                )
+                rectPts.append((p, 1))
+            }
+        }
+        rectPts.append((rectCorners[4], 1))
+        XCTAssertEqual(ShapeRecognizer.recognize(worldPoints: rectPts, style: style, minimumWorldLength: 30)?.kind, .rectangle)
+    }
+
+    func testLockingProtectsFromEraserMarqueeAndDeleteAndPartialEraserSplitsStroke() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.setPaperStyle(.cornell)
+        XCTAssertTrue(engine.gridEnabled)
+        XCTAssertEqual(engine.snapshotDocument().effectivePaperStyle, .cornell)
+
+        let bg = BoardElement(kind: .rectangle, frame: CGRect(x: 0, y: 0, width: 300, height: 200), style: .shape(stroke: Palette.ink, fill: Palette.fillNeutral, width: 2))
+        engine.addElement(bg)
+        engine.setSelectionLocked(true)
+        XCTAssertTrue(engine.element(bg.id)!.isLocked)
+
+        // Draw a long horizontal stroke across the locked background.
+        let linePoints = (0...40).map { (point: CGPoint(x: CGFloat($0) * 5, y: 100), pressure: CGFloat(1)) }
+        engine.addStroke(worldPoints: linePoints, tool: .pen)
+        XCTAssertEqual(engine.elements.count, 2)
+
+        // Marquee over everything skips the locked background and selects only the stroke.
+        engine.selectMarquee(in: CGRect(x: -20, y: -20, width: 400, height: 300))
+        XCTAssertEqual(engine.selection.count, 1)
+        XCTAssertFalse(engine.selection.contains(bg.id))
+
+        // Partial eraser slices the middle of the stroke into two pieces while leaving locked bg untouched.
+        engine.partialEraser = true
+        engine.beginGestureEdit()
+        engine.erase(from: CGPoint(x: 100, y: 80), to: CGPoint(x: 100, y: 120))
+        engine.commitGestureEdit()
+        XCTAssertEqual(engine.elements.filter { $0.kind == .stroke }.count, 2)
+        XCTAssertNotNil(engine.element(bg.id))
+
+        // Differential undo restores the single intact stroke.
+        engine.undo()
+        XCTAssertEqual(engine.elements.filter { $0.kind == .stroke }.count, 1)
+    }
+
+    // MARK: Phase 2 — Smart Connectors, Sticky Notes, Frames & Templates
+
+    func testSmartConnectedArrowFollowsMovedStickyNotes() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let idA = engine.addStickyNote(at: CGPoint(x: 100, y: 100), text: "Idea")
+        let idB = engine.addStickyNote(at: CGPoint(x: 500, y: 100), text: "Market")
+
+        let arrow = CanvasGeometry.makeElement(
+            tool: .arrow,
+            from: CGPoint(x: 120, y: 100),
+            to: CGPoint(x: 480, y: 100),
+            style: .shape(stroke: Palette.ink, fill: nil, width: 3)
+        )
+        engine.finishCreating(arrow)
+        let savedArrow = engine.elements.last!
+        XCTAssertEqual(savedArrow.startTargetID, idA)
+        XCTAssertEqual(savedArrow.endTargetID, idB)
+
+        // Move target card B down by 300pt; the connected arrow must follow automatically.
+        let beforeMaxY = savedArrow.frame.maxY
+        let movedB = CanvasGeometry.moved(engine.element(idB)!, by: CGPoint(x: 0, y: 300))
+        engine.replaceElements([movedB])
+        let updatedArrow = engine.element(savedArrow.id)!
+        XCTAssertGreaterThan(updatedArrow.frame.maxY, beforeMaxY + 200)
+    }
+
+    func testTemplatesAndMultiPageFramesPDFExport() {
+        for kind in BoardTemplateKind.allCases {
+            let built = kind.buildElements()
+            XCTAssertFalse(built.isEmpty, kind.rawValue)
+        }
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.viewportSize = CGSize(width: 1024, height: 768)
+        engine.insertTemplate(.feasibilityStudy)
+        XCTAssertEqual(engine.frames.count, 2)
+
+        let pdfData = BoardRenderer.framesPDFData(elements: engine.elements, isDark: false)
+        let provider = CGDataProvider(data: pdfData as CFData)!
+        let pdfDoc = CGPDFDocument(provider)!
+        XCTAssertEqual(pdfDoc.numberOfPages, 2)
+    }
+
+    // MARK: Phase 3 — Magic Math, Financial Tables & Charts
+
+    func testMagicMathEvaluatesEnglishAndArabicEquationsAndTableSummaries() {
+        XCTAssertEqual(MathEvaluator.evaluate("4,500 * 12"), 54_000)
+        XCTAssertEqual(MathEvaluator.evaluate("٤٥٠٠ * ١٢"), 54_000)
+        XCTAssertEqual(MathEvaluator.evaluate("1000 + 15%"), 1_150)
+        XCTAssertEqual(
+            MathEvaluator.resolveEquations(in: "الإيراد السنوي: ٤٥٠٠ * ١٢ ="),
+            "الإيراد السنوي: ٤٥٠٠ * ١٢ = 54,000"
+        )
+
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let textID = engine.addText(at: .zero)
+        engine.updateEditingText("(18000 - 6500) =")
+        engine.commitTextEditing()
+        XCTAssertEqual(engine.element(textID)?.text, "(18000 - 6500) = 11,500")
+
+        let tableID = engine.addTable()
+        let table = engine.element(tableID)!.tableData!
+        let summary = table.summaryValues()
+        XCTAssertEqual(summary.count, 3)
+        XCTAssertEqual(summary[1], "10,500")
+        XCTAssertEqual(summary[2], "126,000")
+
+        let chartID = engine.addChartFromTable(tableID, kind: .donut)
+        XCTAssertNotNil(chartID)
+        XCTAssertEqual(engine.element(chartID!)?.chartData?.values.count, 3)
+    }
+
+    // MARK: Phase 4 — Study Tape, Archive & Search Index
+
+    func testStudyTapeRevealToggleAndBoardArchiveRoundTrip() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let answer = BoardElement(kind: .text, frame: CGRect(x: 40, y: 40, width: 200, height: 40), style: .text(color: Palette.blue, fontSize: 28), text: "Break-even")
+        let tape = BoardElement(kind: .studyTape, frame: CGRect(x: 30, y: 35, width: 220, height: 50), style: .shape(stroke: Palette.orange, fill: Palette.highlightYellow, width: 2), text: "Tap")
+        engine.addElement(answer, select: false)
+        engine.addElement(tape, select: false)
+        XCTAssertTrue(engine.hasStudyTapes)
+        XCTAssertFalse(engine.allStudyTapesRevealed)
+
+        engine.toggleStudyTape(tape.id)
+        XCTAssertTrue(engine.allStudyTapesRevealed)
+
+        let packed = BoardArchive.pack(title: "Study Deck", document: engine.snapshotDocument())
+        XCTAssertNotNil(packed)
+        let unpacked = BoardArchive.unpack(data: packed!)
+        XCTAssertEqual(unpacked?.title, "Study Deck")
+        XCTAssertEqual(unpacked?.document.elements.count, 2)
+    }
 }

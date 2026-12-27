@@ -4,9 +4,13 @@ struct BoardTopBar: View {
     let title: String
     let engine: CanvasEngine
     @Binding var fingerDrawing: Bool
+    @Binding var partialEraser: Bool
+    @Binding var holdToSnapShapes: Bool
     let onBack: () -> Void
     let onExportPNG: () -> Void
     let onExportPDF: () -> Void
+    let onExportFramesPDF: () -> Void
+    let onExportArchive: () -> Void
     let onSelectAll: () -> Void
     let onZoomToFit: () -> Void
     let onTranslate: () -> Void
@@ -41,24 +45,50 @@ struct BoardTopBar: View {
                 barButton("arrow.uturn.backward", label: "Undo", action: { engine.undo() })
                     .disabled(!engine.canUndo)
                     .opacity(engine.canUndo ? 1 : 0.35)
+                    .keyboardShortcut("z", modifiers: .command)
+
                 barButton("arrow.uturn.forward", label: "Redo", action: { engine.redo() })
                     .disabled(!engine.canRedo)
                     .opacity(engine.canRedo ? 1 : 0.35)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
 
                 barDivider
 
-                barButton(
-                    "grid",
-                    label: engine.gridEnabled ? "Hide grid" : "Show grid",
-                    isActive: engine.gridEnabled,
-                    action: { engine.toggleGrid() }
-                )
+                if engine.hasStudyTapes {
+                    let allRevealed = engine.allStudyTapesRevealed
+                    barButton(
+                        allRevealed ? "eye" : "eye.slash",
+                        label: allRevealed ? "Cover study answers" : "Reveal study answers",
+                        isActive: allRevealed
+                    ) {
+                        engine.setAllStudyTapesRevealed(!allRevealed)
+                    }
+                }
+
+                if !engine.frames.isEmpty {
+                    framesMenu
+                }
+
+                paperMenu
 
                 barButton("character.bubble", label: "Translate", action: onTranslate)
 
                 Menu {
                     Button { onExportPNG() } label: { Label("PNG Image", systemImage: "photo") }
                     Button { onExportPDF() } label: { Label("PDF Document", systemImage: "doc.richtext") }
+                    if !engine.frames.isEmpty {
+                        Button {
+                            onExportFramesPDF()
+                        } label: {
+                            Label("PDF Slides (Frames)", systemImage: "rectangle.stack")
+                        }
+                    }
+                    Divider()
+                    Button {
+                        onExportArchive()
+                    } label: {
+                        Label("Editable Board (.icboard)", systemImage: "shippingbox")
+                    }
                 } label: {
                     barIcon("square.and.arrow.up")
                 }
@@ -66,26 +96,44 @@ struct BoardTopBar: View {
 
                 Menu {
                     Button { onSelectAll() } label: { Label("Select All", systemImage: "square.dashed") }
+                        .keyboardShortcut("a", modifiers: .command)
                     Button {
                         engine.duplicateSelection()
                     } label: {
                         Label("Duplicate Selection", systemImage: "plus.square.on.square")
                     }
                     .disabled(engine.selection.isEmpty)
+                    .keyboardShortcut("d", modifiers: .command)
+
                     Button {
                         engine.copySelection()
                     } label: {
                         Label("Copy Selection", systemImage: "doc.on.doc")
                     }
                     .disabled(engine.selection.isEmpty)
+                    .keyboardShortcut("c", modifiers: .command)
+
                     Button {
                         engine.paste()
                     } label: {
                         Label("Paste", systemImage: "doc.on.clipboard")
                     }
                     .disabled(!engine.canPaste)
+                    .keyboardShortcut("v", modifiers: .command)
+
+                    if !engine.selection.isEmpty {
+                        Button(role: .destructive) {
+                            engine.deleteSelection()
+                        } label: {
+                            Label("Delete Selection", systemImage: "trash")
+                        }
+                        .keyboardShortcut(.delete, modifiers: [])
+                    }
+
                     Divider()
                     Button { onZoomToFit() } label: { Label("Zoom to Fit", systemImage: "arrow.up.left.and.arrow.down.right") }
+                    Toggle(isOn: $partialEraser) { Label("Partial Eraser (Split Ink)", systemImage: "scissors") }
+                    Toggle(isOn: $holdToSnapShapes) { Label("Hold to Snap Shapes", systemImage: "wand.and.rays") }
                     Toggle(isOn: $fingerDrawing) { Label("Draw with Finger", systemImage: "hand.draw") }
                 } label: {
                     barIcon("ellipsis")
@@ -98,24 +146,62 @@ struct BoardTopBar: View {
         }
     }
 
+    private var paperMenu: some View {
+        Menu {
+            ForEach(PaperStyle.allCases) { style in
+                Button {
+                    engine.setPaperStyle(style)
+                } label: {
+                    HStack {
+                        Label(style.title, systemImage: style.symbolName)
+                        if engine.paperStyle == style {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        } label: {
+            barIcon("grid", isActive: engine.paperStyle != .blank)
+        }
+        .accessibilityLabel(engine.gridEnabled ? "Hide grid" : "Show grid")
+    }
+
+    private var framesMenu: some View {
+        let allFrames = engine.frames
+        return Menu {
+            Button {
+                engine.startPresentation()
+            } label: {
+                Label("Present Frames (وضع العرض)", systemImage: "play.rectangle.fill")
+            }
+            Divider()
+            ForEach(Array(allFrames.enumerated()), id: \.element.id) { index, section in
+                Button {
+                    engine.focusOnFrame(section)
+                } label: {
+                    Label("\(index + 1). \(section.text.isEmpty ? "Section" : section.text)", systemImage: "macwindow")
+                }
+            }
+        } label: {
+            barIcon("play.rectangle", isActive: engine.isPresenting)
+        }
+        .accessibilityLabel("Frames and presentation")
+    }
+
     private func barButton(_ symbol: String, label: String, isActive: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isActive ? Color.accent : Color.textPrimary)
-                .frame(width: 36, height: 36)
-                .background(isActive ? Color.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            barIcon(symbol, isActive: isActive)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
-    private func barIcon(_ symbol: String) -> some View {
+    private func barIcon(_ symbol: String, isActive: Bool = false) -> some View {
         Image(systemName: symbol)
             .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(Color.textPrimary)
+            .foregroundStyle(isActive ? Color.accent : Color.textPrimary)
             .frame(width: 36, height: 36)
+            .background(isActive ? Color.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 

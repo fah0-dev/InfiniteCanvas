@@ -6,7 +6,6 @@ struct FloatingToolbar: View {
     @AppStorage(ToolbarEdge.key) private var edge: ToolbarEdge = .bottom
 
     var body: some View {
-        // The full bar when it fits, otherwise (Split View, small iPads) a bar that scrolls.
         ViewThatFits(in: edge.isColumn ? .vertical : .horizontal) {
             tools
             ScrollView(edge.isColumn ? .vertical : .horizontal, showsIndicators: false) { tools }
@@ -23,11 +22,12 @@ struct FloatingToolbar: View {
         return layout {
             ForEach(BoardTool.paletteTools) { tool in
                 toolButton(tool)
-                if tool == .eraser || tool == .diamond {
+                if tool == .laser || tool == .diamond {
                     divider
                 }
             }
             toolButton(.image, isActive: false, action: onPickImage)
+            insertMenu
             divider
             moveMenu
         }
@@ -35,6 +35,67 @@ struct FloatingToolbar: View {
     }
 
     private var buttonSize: CGFloat { edge.isColumn ? 38 : 42 }
+
+    private var insertMenu: some View {
+        let specialActive = engine.activeTool == .stickyNote || engine.activeTool == .studyTape || engine.activeTool == .frame
+        return Menu {
+            Section("Cards & Study") {
+                Button {
+                    engine.addStickyNote()
+                } label: {
+                    Label("Sticky Note (بطاقة ملاحظة)", systemImage: "note.text")
+                }
+                Button {
+                    engine.setTool(.studyTape)
+                } label: {
+                    Label("Study Tape (شريط مذاكرة مخفي)", systemImage: "eye.slash")
+                }
+                Button {
+                    engine.setTool(.frame)
+                } label: {
+                    Label("Section Frame (إطار قسم)", systemImage: "macwindow")
+                }
+            }
+
+            Section("Finance & Data") {
+                Button {
+                    engine.addTable()
+                } label: {
+                    Label("Financial Table (جدول مالي)", systemImage: "tablecells")
+                }
+                Button {
+                    engine.addKPICard()
+                } label: {
+                    Label("KPI Metric Card (مؤشر مالي)", systemImage: "number.square")
+                }
+                Button {
+                    engine.addChart()
+                } label: {
+                    Label("Vector Chart (رسم بياني)", systemImage: "chart.bar.xaxis")
+                }
+            }
+
+            Menu {
+                ForEach(BoardTemplateKind.allCases) { template in
+                    Button {
+                        engine.insertTemplate(template)
+                    } label: {
+                        Label(template.title, systemImage: template.symbolName)
+                    }
+                }
+            } label: {
+                Label("Templates (قوالب جاهزة)", systemImage: "square.grid.3x1.below.line.grid.1x2")
+            }
+        } label: {
+            Image(systemName: "plus.square.on.square")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(specialActive ? Color.accent : Color.textPrimary)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(specialActive ? Color.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .accessibilityLabel("Insert smart item")
+    }
 
     private var moveMenu: some View {
         Menu {

@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 enum ExplorerLayout: String {
     case grid
@@ -48,16 +49,23 @@ struct ExplorerContentView: View {
     let isRoot: Bool
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
     @Query(sort: \FileItem.name) private var allItems: [FileItem]
     @AppStorage("explorerLayout") private var layoutRaw = ExplorerLayout.grid.rawValue
 
+    @State private var searchText = ""
     @State private var renamingItem: FileItem?
     @State private var renameText = ""
     @State private var deletingItem: FileItem?
     @State private var movingItem: FileItem?
     @State private var openedBoard: BoardRoute?
+    @State private var showArchiveImporter = false
+    @State private var showDiagnostics = false
+    @State private var importError: String?
 
     private var library: FileLibrary { FileLibrary(context: modelContext) }
+    private var diagnostics = CrashDiagnostics.shared
+    private var searchIndex = SearchIndexStore.shared
 
     private var layout: ExplorerLayout {
         ExplorerLayout(rawValue: layoutRaw) ?? .grid
@@ -68,13 +76,23 @@ struct ExplorerContentView: View {
         return allItems.first { $0.itemID == parentID }
     }
 
-    private var children: [FileItem] {
-        allItems
-            .filter { $0.parentID == parentID }
-            .sorted { lhs, rhs in
-                if lhs.isFolder != rhs.isFolder { return lhs.isFolder }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var displayedItems: [FileItem] {
+        let base: [FileItem]
+        if isSearching {
+            base = allItems.filter { item in
+                searchIndex.matches(boardID: item.itemID, title: item.name, query: searchText)
             }
+        } else {
+            base = allItems.filter { $0.parentID == parentID }
+        }
+        return base.sorted { lhs, rhs in
+            if lhs.isFolder != rhs.isFolder { return lhs.isFolder }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 
     private var pageTitle: String {
@@ -85,20 +103,43 @@ struct ExplorerContentView: View {
         ZStack {
             Color.appBackground.ignoresSafeArea()
 
-            if children.isEmpty {
-                emptyState
+            if displayedItems.isEmpty {
+                if isSearching {
+                    ContentUnavailableView.search(text: searchText)
+                } else {
+                    emptyState
+                }
             } else {
                 content
             }
         }
         .navigationTitle(pageTitle)
         .navigationBarTitleDisplayMode(.large)
+        .searchable(text: $searchText, prompt: "Search boards, notes & handwriting…")
         .toolbar { toolbarContent }
         .navigationDestination(for: UUID.self) { folderID in
             ExplorerContentView(parentID: folderID, isRoot: false)
         }
         .navigationDestination(item: $openedBoard) { route in
             BoardRouteView(boardID: route.boardID)
+        }
+        .fileImporter(
+            isPresented: $showArchiveImporter,
+            allowedContentTypes: [.data, .json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleArchiveImport(result)
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            DiagnosticsSheet()
+        }
+        .alert("Import Failed", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
         }
         .alert("Rename", isPresented: renameBinding) {
             TextField("Name", text: $renameText)
@@ -127,6 +168,10 @@ struct ExplorerContentView: View {
         .sheet(item: $movingItem) { item in
             MoveSheet(item: item)
         }
+        .onOpenURL { url in
+            guard isRoot else { return }
+            importArchiveURL(url)
+        }
     }
 
     // MARK: Content
@@ -134,26 +179,26 @@ struct ExplorerContentView: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if isRoot {
-                    Text("Sketches, notes and diagrams, saved on this iPad automatically.")
+                if isRoot && !isSearching {
+                    Text("Sketches, study maps, feasibility plans and budgets — saved automatically.")
                         .font(Theme.uiFont(15))
                         .foregroundStyle(Color.textSecondary)
                         .padding(.horizontal, 2)
                 }
 
-                if layout == .grid {
+                if layout == .grid && !isSearching {
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 24, alignment: .top)],
                         alignment: .leading,
                         spacing: 26
                     ) {
-                        ForEach(children) { item in
+                        ForEach(displayedItems) { item in
                             gridTile(for: item)
                         }
                     }
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(children) { item in
+                        ForEach(displayedItems) { item in
                             listRow(for: item)
                         }
                     }
@@ -181,12 +226,12 @@ struct ExplorerContentView: View {
                     .font(Theme.uiFont(22, weight: .bold))
                     .foregroundStyle(Color.textPrimary)
                 Text(isRoot
-                     ? "Create an infinite board and start sketching with your finger or Apple Pencil."
+                     ? "Create an infinite board or pick a study, business or financial template."
                      : "Add a board or a folder to keep things organized.")
                     .font(Theme.uiFont(15))
                     .foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
+                    .frame(maxWidth: 400)
             }
 
             HStack(spacing: 12) {
@@ -198,6 +243,22 @@ struct ExplorerContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.accent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+
+                Menu {
+                    ForEach(BoardTemplateKind.allCases) { template in
+                        Button {
+                            createFromTemplate(template)
+                        } label: {
+                            Label(template.title, systemImage: template.symbolName)
+                        }
+                    }
+                } label: {
+                    Label("Templates", systemImage: "square.grid.2x2")
+                        .font(Theme.uiFont(15, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
 
@@ -286,9 +347,10 @@ struct ExplorerContentView: View {
     }
 
     private func rowContent(for item: FileItem) -> some View {
-        FileRowContent(
+        let snippet = isSearching ? searchIndex.snippet(for: item.itemID, query: searchText) : nil
+        return FileRowContent(
             title: item.name,
-            subtitle: ItemDateText.edited(item.updatedAt),
+            subtitle: snippet ?? ItemDateText.edited(item.updatedAt),
             detail: item.isFolder ? itemCountText(directChildCount(of: item.itemID)) : nil,
             thumbnailName: item.thumbnailName,
             isFolder: item.isFolder
@@ -345,10 +407,31 @@ struct ExplorerContentView: View {
                 } label: {
                     Label("New Board", systemImage: "square.and.pencil")
                 }
+
+                Menu {
+                    ForEach(BoardTemplateKind.allCases) { template in
+                        Button {
+                            createFromTemplate(template)
+                        } label: {
+                            Label(template.title, systemImage: template.symbolName)
+                        }
+                    }
+                } label: {
+                    Label("New from Template", systemImage: "square.grid.2x2")
+                }
+
                 Button {
                     createFolder()
                 } label: {
                     Label("New Folder", systemImage: "folder.badge.plus")
+                }
+
+                Divider()
+
+                Button {
+                    showArchiveImporter = true
+                } label: {
+                    Label("Import Board (.icboard)", systemImage: "square.and.arrow.down")
                 }
             } label: {
                 Label("Add", systemImage: "plus")
@@ -361,6 +444,22 @@ struct ExplorerContentView: View {
                 Image(systemName: layout == .grid ? "list.bullet" : "square.grid.2x2")
             }
             .accessibilityLabel(layout == .grid ? "Switch to list view" : "Switch to grid view")
+
+            Button {
+                showDiagnostics = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: diagnostics.unreadCount > 0 ? "exclamationmark.shield.fill" : "checkmark.shield")
+                        .foregroundStyle(diagnostics.unreadCount > 0 ? Color.danger : Color.textSecondary)
+                    if diagnostics.unreadCount > 0 {
+                        Circle()
+                            .fill(Color.danger)
+                            .frame(width: 8, height: 8)
+                            .offset(x: 3, y: -2)
+                    }
+                }
+            }
+            .accessibilityLabel("Crash and hang logs")
         }
     }
 
@@ -395,8 +494,32 @@ struct ExplorerContentView: View {
         openedBoard = BoardRoute(boardID: item.itemID)
     }
 
+    private func createFromTemplate(_ template: BoardTemplateKind) {
+        let item = library.createBoard(fromTemplate: template, in: parentID, isDark: colorScheme == .dark)
+        openedBoard = BoardRoute(boardID: item.itemID)
+    }
+
     private func createFolder() {
         library.createFolder(in: parentID)
+    }
+
+    private func handleArchiveImport(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure = result { importError = "The selected file couldn't be opened." }
+            return
+        }
+        importArchiveURL(url)
+    }
+
+    private func importArchiveURL(_ url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let imported = library.importBoardArchive(from: data, in: parentID, isDark: colorScheme == .dark) else {
+            importError = "That file isn't a valid Infinite Canvas (.icboard) archive."
+            return
+        }
+        openedBoard = BoardRoute(boardID: imported.itemID)
     }
 
     private func directChildCount(of folderID: UUID) -> Int {

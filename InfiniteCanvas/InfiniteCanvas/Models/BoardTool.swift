@@ -5,6 +5,7 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
     case pen
     case highlighter
     case eraser
+    case laser
     case rectangle
     case square
     case ellipse
@@ -13,6 +14,9 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
     case arrow
     case line
     case text
+    case stickyNote
+    case studyTape
+    case frame
     case image
 
     var id: String { rawValue }
@@ -23,6 +27,7 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         case .pen: return "Pen"
         case .highlighter: return "Highlighter"
         case .eraser: return "Eraser"
+        case .laser: return "Laser"
         case .rectangle: return "Rectangle"
         case .square: return "Square"
         case .ellipse: return "Circle"
@@ -31,6 +36,9 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         case .arrow: return "Arrow"
         case .line: return "Line"
         case .text: return "Text"
+        case .stickyNote: return "Sticky Note"
+        case .studyTape: return "Study Tape"
+        case .frame: return "Section Frame"
         case .image: return "Image"
         }
     }
@@ -41,6 +49,7 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         case .pen: return "pencil.tip"
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
+        case .laser: return "laser.burst"
         case .rectangle: return "rectangle"
         case .square: return "square"
         case .ellipse: return "circle"
@@ -49,6 +58,9 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         case .arrow: return "arrow.up.right"
         case .line: return "line.diagonal"
         case .text: return "textformat"
+        case .stickyNote: return "note.text"
+        case .studyTape: return "eye.slash"
+        case .frame: return "macwindow"
         case .image: return "photo"
         }
     }
@@ -59,14 +71,16 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
 
     var isShapeTool: Bool {
         switch self {
-        case .rectangle, .square, .ellipse, .triangle, .diamond, .arrow, .line: return true
-        default: return false
+        case .rectangle, .square, .ellipse, .triangle, .diamond, .arrow, .line, .studyTape, .frame:
+            return true
+        default:
+            return false
         }
     }
 
-    /// Tools that stay selected after being tapped in the floating palette.
+    /// Primary tools kept in the main floating palette so the bar stays compact on every iPad size.
     static let paletteTools: [BoardTool] = [
-        .selection, .pen, .highlighter, .eraser,
+        .selection, .pen, .highlighter, .eraser, .laser,
         .rectangle, .square, .ellipse, .triangle, .diamond, .arrow, .line, .text
     ]
 }

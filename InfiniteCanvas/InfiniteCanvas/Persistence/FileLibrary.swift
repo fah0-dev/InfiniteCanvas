@@ -2,8 +2,8 @@ import Foundation
 import SwiftData
 import UIKit
 
-/// SwiftData operations for the file explorer: create, rename, duplicate, move and delete folders
-/// and boards, keeping the on-disk board files in sync.
+/// SwiftData operations for the file explorer: create, template, import/export, rename, duplicate,
+/// move and delete folders and boards, keeping the on-disk board files and search index in sync.
 @MainActor
 struct FileLibrary {
     let context: ModelContext
@@ -43,6 +43,37 @@ struct FileLibrary {
     func createBoard(named name: String? = nil, in parentID: UUID?) -> FileItem {
         let title = uniqueName(base: name ?? "Untitled Board", parentID: parentID)
         let item = FileItem(name: title, isFolder: false, parentID: parentID)
+        context.insert(item)
+        save()
+        return item
+    }
+
+    @discardableResult
+    func createBoard(fromTemplate template: BoardTemplateKind, in parentID: UUID?, isDark: Bool) -> FileItem {
+        let title = uniqueName(base: template.defaultBoardName, parentID: parentID)
+        let item = FileItem(name: title, isFolder: false, parentID: parentID)
+        let elements = template.buildElements()
+        let document = BoardDocument(elements: elements, initialized: false)
+        BoardStore.shared.saveDocumentImmediately(document, id: item.itemID)
+        let preview = BoardRenderer.thumbnail(elements: elements, isDark: isDark)
+        item.thumbnailName = BoardStore.shared.saveThumbnail(preview, for: item.itemID, previousName: nil)
+        SearchIndexStore.shared.updateIndex(for: item.itemID, elements: elements, recognizeHandwriting: false)
+        context.insert(item)
+        save()
+        return item
+    }
+
+    @discardableResult
+    func importBoardArchive(from data: Data, in parentID: UUID?, isDark: Bool) -> FileItem? {
+        guard let unpacked = BoardArchive.unpack(data: data) else { return nil }
+        let title = uniqueName(base: unpacked.title, parentID: parentID)
+        let item = FileItem(name: title, isFolder: false, parentID: parentID)
+        BoardStore.shared.saveDocumentImmediately(unpacked.document, id: item.itemID)
+        if !unpacked.document.elements.isEmpty {
+            let preview = BoardRenderer.thumbnail(elements: unpacked.document.elements, isDark: isDark)
+            item.thumbnailName = BoardStore.shared.saveThumbnail(preview, for: item.itemID, previousName: nil)
+            SearchIndexStore.shared.updateIndex(for: item.itemID, elements: unpacked.document.elements)
+        }
         context.insert(item)
         save()
         return item
@@ -97,7 +128,6 @@ struct FileLibrary {
         guard destinationParentID != item.parentID else { return false }
         guard item.isFolder else { return true }
         if destinationParentID == item.itemID { return false }
-        // A folder cannot be dropped into one of its own descendants.
         let items = allItems()
         let parents = Dictionary(uniqueKeysWithValues: items.map { ($0.itemID, $0.parentID) })
         var cursor = destinationParentID
@@ -116,7 +146,6 @@ struct FileLibrary {
         save()
     }
 
-    /// All folder IDs inside a folder, including nested ones (used to hide invalid move targets).
     func descendantFolderIDs(of id: UUID) -> Set<UUID> {
         let items = allItems()
         var result: Set<UUID> = []
@@ -154,6 +183,7 @@ struct FileLibrary {
         } else {
             BoardStore.shared.deleteDocument(id: item.itemID)
             BoardStore.shared.deleteThumbnail(named: item.thumbnailName)
+            SearchIndexStore.shared.remove(boardID: item.itemID)
         }
         context.delete(item)
         save()

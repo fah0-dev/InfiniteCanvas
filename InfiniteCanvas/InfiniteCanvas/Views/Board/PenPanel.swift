@@ -5,6 +5,7 @@ struct PenPanel: View {
     let startInsets: EdgeInsets
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("handwritingEnhancer") private var enhancesHandwriting = true
+    @AppStorage("holdToSnapShapes") private var holdToSnapShapes = true
 
     private var isHighlighter: Bool { engine.activeTool == .highlighter }
     private var color: RGBAColor { isHighlighter ? engine.highlighterColor : engine.penColor }
@@ -31,26 +32,31 @@ struct PenPanel: View {
                 }
 
                 if !isHighlighter {
-                    HStack(spacing: 4) {
-                        Text("Handwriting enhancer")
-                            .font(Theme.uiFont(12, weight: .semibold))
-                            .foregroundStyle(Color.textPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .accessibilityHidden(true)
-                        Spacer(minLength: 0)
-                        Toggle("Handwriting enhancer", isOn: $enhancesHandwriting)
-                            .labelsHidden()
-                            .tint(.accent)
-                            .scaleEffect(0.75, anchor: .trailing)
-                            .frame(height: 24)
-                    }
+                    compactToggle("Handwriting enhancer", isOn: $enhancesHandwriting)
                 }
+                compactToggle("Hold to snap shapes", isOn: $holdToSnapShapes)
             }
         } badge: {
             Image(systemName: engine.activeTool.symbolName)
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(color.adapted(forDarkMode: colorScheme == .dark).color)
+        }
+    }
+
+    private func compactToggle(_ label: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(Theme.uiFont(12, weight: .semibold))
+                .foregroundStyle(Color.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            Toggle(label, isOn: isOn)
+                .labelsHidden()
+                .tint(.accent)
+                .scaleEffect(0.75, anchor: .trailing)
+                .frame(height: 24)
         }
     }
 

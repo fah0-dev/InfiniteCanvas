@@ -9,12 +9,29 @@ enum TextLayout {
         Theme.handFont(size: size)
     }
 
-    static func attributes(for text: String, fontSize: CGFloat, color: UIColor) -> [NSAttributedString.Key: Any] {
+    static func uiFont(size: CGFloat, weight: UIFont.Weight = .medium) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        if let descriptor = base.fontDescriptor.withDesign(.rounded) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return base
+    }
+
+    static func attributes(
+        for text: String,
+        fontSize: CGFloat,
+        color: UIColor,
+        useUIFont: Bool = false,
+        weight: UIFont.Weight = .medium,
+        alignmentOverride: NSTextAlignment? = nil
+    ) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         let rightToLeft = isRightToLeft(text)
         paragraph.baseWritingDirection = rightToLeft ? .rightToLeft : .leftToRight
-        paragraph.alignment = rightToLeft ? .right : .left
-        return [.font: font(size: fontSize), .foregroundColor: color, .paragraphStyle: paragraph]
+        paragraph.alignment = alignmentOverride ?? (rightToLeft ? .right : .left)
+        paragraph.lineBreakMode = .byWordWrapping
+        let chosenFont = useUIFont ? uiFont(size: fontSize, weight: weight) : font(size: fontSize)
+        return [.font: chosenFont, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
     /// True when most letters are Arabic.
@@ -30,8 +47,7 @@ enum TextLayout {
         return arabic > other
     }
 
-    /// Measures a text element at a given font size. Newlines are respected; there is no wrapping
-    /// width, so the box grows with the text like a text label on a whiteboard.
+    /// Measures a freeform text element at a given font size.
     static func size(of text: String, fontSize: CGFloat) -> CGSize {
         let sample = text.isEmpty ? " " : text
         let attributed = NSAttributedString(string: sample, attributes: [.font: font(size: fontSize)])
