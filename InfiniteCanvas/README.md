@@ -21,12 +21,12 @@
 | --- | --- |
 | الشاشة الرئيسية – File Explorer | `Views/FileExplorer/*` + SwiftData (`FileItem`) + `FileLibrary`: إنشاء/فتح/إعادة تسمية/نقل/نسخ/حذف، مجلدات متداخلة، Grid/List، آخر حالة محفوظة |
 | السبورة اللانهائية | `Camera` + `CanvasEngine` + `CanvasHostView`: تحريك وتكبير، شبكة اختيارية بالتنقيط، حفظ موقع الكاميرا ومستوى التكبير داخل `.board`، بلا حدود أو صفحات |
-| Apple Pencil والكتابة | `PKCanvasView` كطبقة التقاط حيّة فقط (`.pencilOnly` = Palm Rejection + ضغط + ميلان)، ثم يُحوَّل كل خط إلى عنصر بإحداثيات العالم؛ الكتابة بالإصبع عبر `pointerPan` + `LiveStroke` |
+| Apple Pencil والكتابة | يلتقط `PencilStrokeRecognizer` نقاط القلم والضغط، ويعالج `CanvasHostView` إيماءات الإصبع والقلم، وتعرض `BoardSurfaceView` الخط أثناء الرسم. |
 | أدوات الرسم | Selection, Pen, Highlighter, Eraser, Rectangle, Square, Circle, Triangle, Diamond, Arrow, Line, Text, Image |
 | الصور والعناصر | `PhotosPicker` و`fileImporter` (صور + PDF عبر `PDFImport`)، تحريك/تحجيم/تدوير، تحديد متعدد بـ Marquee، نسخ/لصق/تكرار، Group/Ungroup، ترتيب الطبقات |
 | واجهة المستخدم | شريط علوي عائم، لوحة أدوات عائمة، لوحة خصائص للعناصر المحددة، لوحة قلم للـ Pen/Highlighter، Light/Dark تلقائي (يتكيّف لون العناصر مع الخلفية الداكنة) |
 | التخزين والتصدير | حفظ تلقائي كل ثانيتين في الخلفية وعند الخروج، `BoardStore` على `Application Support/InfiniteCanvas`، تصدير PNG وPDF (`BoardRenderer`) عبر Share Sheet، مصغّرات تلقائية للملفات |
-| التقنيات | SwiftUI + PencilKit + UIKit (طبقة السبورة فقط) + Core Graphics (فسيفساء الرسم والتصدير) + SwiftData (الفهرس) + FileManager (المحتوى) |
+| التقنيات | SwiftUI + UIKit + Core Graphics (الرسم والتصدير) + SwiftData (الفهرس) + FileManager (المحتوى) |
 
 ## مزايا الرسم والكتابة
 
@@ -87,24 +87,39 @@ InfiniteCanvas/
 
 ### قرارات معمارية
 
-- **محرك الرسم منفصل عن الواجهة**: `CanvasEngine` و`CanvasGeometry` لا يعرفان شيئًا عن UIKit/SwiftUI؛
-  `CanvasHostView` ولوحات SwiftUI تستدعيها فقط.
+- يدير `CanvasEngine` التعديلات والتراجع والتحديد، وتنفّذ `CanvasGeometry` الحسابات الهندسية. تستدعي الواجهة هذه العمليات من `CanvasHostView` ولوحات SwiftUI.
 - **إحداثيات عالم موحّدة**: `frame` لكل عنصر هو مستطيله غير المُدوَّر في العالم، و`rotation` يدور حول
   المركز؛ الرسم والـ hit testing والتحجيم والتصدير كلها تمر بنفس التحويل (`Camera`).
-- **PencilKit لالتقاط القلم فقط** (الـ Highlighter يلتقطه `PencilStrokeRecognizer`): الـ PKCanvasView لا يتحرك ولا يتكبّر (scroll/zoom معطّلان)، وبعد رفع القلم
-  تُحوَّل نقاط `PKStrokePath` (بإعادة معاينة حسب الضغط) إلى `BoardElement` بإحداثيات العالم ثم تُفرَّغ اللوحة؛
-  لذلك يبقى الخط حادًّا عند أي تكبير ويشارك العناصر الأخرى نفس ترتيب الطبقات والـ Undo.
+- بعد رفع القلم، يحوّل `finishLiveStroke` الخط إلى عنصر على السبورة يشارك بقية العناصر ترتيب الطبقات والتراجع.
 - **Dark Mode**: الخلفية الداكنة تستدعي رفع إضاءة ألوان العناصر المتجهة مع الحفاظ على الصبغة
   (`RGBAColor.adapted(forDarkMode:)`)، فلا يختفي الحبر الأسود ولا الصور.
 - **التخزين**: SwiftData يحتفظ فقط بشجرة الملفات والمجلدات واسم المصغّرة؛ محتوى السبورة JSON في
   `Boards/<itemID>.board`، والصور المشتركة في `Images/<uuid>`، والكتابة تتم على Queue متسلسلة
-  والإيقاف عند إغلاق السبورة يُكتب بشكل متزامن حتى لا تجاوز كتابة قديمة الحالة الأخيرة.
+  ويكتمل الحفظ النهائي قبل الرجوع إلى قائمة الملفات.
+- يفتح التطبيق اللوحة الجديدة التي لا ملف لها فارغة. إذا تعذرت قراءة ملف موجود، يعرض رسالة ويترك الملف الأصلي دون تعديل.
+- يتابع `CanvasEngine` رقم المراجعة حتى لا يمحو اكتمال حفظ سابق حالة التعديلات الأحدث. عند فشل الحفظ التلقائي يعيد التطبيق المحاولة ما دامت اللوحة مفتوحة.
+
+## أين تبدأ التعديل؟
+
+| المهمة | الملفات الأساسية |
+| --- | --- |
+| تغيير سلوك القلم أو الممحاة | `PencilStrokeRecognizer`، `CanvasHostView`، `CanvasEngine` |
+| إضافة عنصر قابل للحفظ والتصدير | `BoardElement`، `CanvasGeometry`، `BoardRenderer`، `PropertiesPanel` |
+| تعديل القوالب والجداول | `BoardTemplates`، `StructuredElementSheets`، `MathEvaluator` |
+| تحسين قراءة الخط | `StrokePreprocessor`، `HandwritingReader`، `ContextualReranker`، `HandwritingLearningStore` |
+| البحث والاستيراد والمشاركة | `SearchIndexStore`، `BoardArchive`، `FileLibrary`، `BoardView` |
+
+## الاختبارات
+
+اختر مخطط `InfiniteCanvas` ومحاكي iPad في Xcode ثم اضغط ⌘U. يمكن تشغيل مجموعة منفردة من Test Navigator.
+
+- `CanvasTests` يغطي الرسم والهندسة والتخزين، بما في ذلك الملف التالف وفشل ترميز التعديلات وتداخل الحفظ مع الرسم.
+- `BoardUITests` يختبر تفاعل المستخدم مع الأدوات والألوان والممحاة والترجمة.
+- `PerformanceTests` يقيس أداء الرسم وقراءة الخط. يستخدم مسار GitHub Actions إعداد Release لهذه المجموعة.
 
 ## ملاحظات وحدود
 
 - يحتاج **Xcode 16+** (ملف المشروع بالإصدار 77) و**iPadOS 17+** (SwiftData و`navigationDestination(item:)`).
-- استُخدمت واجهات PencilKit الحديثة: `PKStrokePath.interpolatedPoints(in:by:)` و`PKStroke.renderBounds`؛ إن ظهر
-  اختلاف في الـ SDK لديك فراجع `CanvasHostView.makeStrokeElement(from:)`.
-- Pdf export يُصدَّر كصفحة واحدة بأبعاد محتوى السبورة (لا ترقيم صفحات).
+- تصدير السبورة كاملة إلى PDF ينتج صفحة واحدة. يتيح تصدير الإطارات إنشاء ملف متعدد الصفحات.
 - صور PDF المستوردة: الصفحة الأولى فقط.
 - الأداء مقاس على محاكي iPad فقط، وليس على جهاز حقيقي.

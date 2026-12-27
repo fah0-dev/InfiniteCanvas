@@ -61,7 +61,7 @@ struct ExplorerContentView: View {
     @State private var openedBoard: BoardRoute?
     @State private var showArchiveImporter = false
     @State private var showDiagnostics = false
-    @State private var importError: String?
+    @State private var libraryError: String?
 
     private var library: FileLibrary { FileLibrary(context: modelContext) }
     private var diagnostics = CrashDiagnostics.shared
@@ -133,13 +133,13 @@ struct ExplorerContentView: View {
         .sheet(isPresented: $showDiagnostics) {
             DiagnosticsSheet()
         }
-        .alert("Import Failed", isPresented: Binding(
-            get: { importError != nil },
-            set: { if !$0 { importError = nil } }
+        .alert("File Error", isPresented: Binding(
+            get: { libraryError != nil },
+            set: { if !$0 { libraryError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(importError ?? "")
+            Text(libraryError ?? "")
         }
         .alert("Rename", isPresented: renameBinding) {
             TextField("Name", text: $renameText)
@@ -495,7 +495,10 @@ struct ExplorerContentView: View {
     }
 
     private func createFromTemplate(_ template: BoardTemplateKind) {
-        let item = library.createBoard(fromTemplate: template, in: parentID, isDark: colorScheme == .dark)
+        guard let item = library.createBoard(fromTemplate: template, in: parentID, isDark: colorScheme == .dark) else {
+            libraryError = "Couldn't save the template. Check available storage and try again."
+            return
+        }
         openedBoard = BoardRoute(boardID: item.itemID)
     }
 
@@ -505,7 +508,7 @@ struct ExplorerContentView: View {
 
     private func handleArchiveImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result, let url = urls.first else {
-            if case .failure = result { importError = "The selected file couldn't be opened." }
+            if case .failure = result { libraryError = "The selected file couldn't be opened." }
             return
         }
         importArchiveURL(url)
@@ -516,7 +519,7 @@ struct ExplorerContentView: View {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url),
               let imported = library.importBoardArchive(from: data, in: parentID, isDark: colorScheme == .dark) else {
-            importError = "That file isn't a valid Infinite Canvas (.icboard) archive."
+            libraryError = "Check that the file is a valid .icboard archive and that there is space to save it."
             return
         }
         openedBoard = BoardRoute(boardID: imported.itemID)

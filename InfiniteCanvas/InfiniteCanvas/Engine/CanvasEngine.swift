@@ -112,6 +112,7 @@ final class CanvasEngine {
     var isPresenting = false
     var activePresentationFrameIndex = 0
 
+    @ObservationIgnored private(set) var revision: UInt64 = 0
     @ObservationIgnored private(set) var isDirty = false
     @ObservationIgnored var thumbnailIsOutdated = false
     @ObservationIgnored private var cachedSpatial: (revision: UInt64, index: SpatialIndex)?
@@ -165,14 +166,14 @@ final class CanvasEngine {
     }
 
     func markDirty() {
+        revision &+= 1
         isDirty = true
         thumbnailIsOutdated = true
     }
 
-    func consumeDirty() -> Bool {
-        let value = isDirty
-        isDirty = false
-        return value
+    /// An autosave may finish after the next stroke has already started.
+    func markSaved(revision savedRevision: UInt64) {
+        if savedRevision == revision { isDirty = false }
     }
 
     /// A brand-new board centers `(0, 0)`, while a template board fits its initial content comfortably.
@@ -1008,7 +1009,7 @@ final class CanvasEngine {
                         elements[idx].frame.size = TextLayout.size(
                             of: solved,
                             fontSize: elements[idx].style.fontSize,
-                            fontStyle: elements[idx].style.fontSize
+                            fontStyle: elements[idx].style.fontStyle
                         )
                     }
                 }

@@ -77,7 +77,7 @@ final class PerformanceTests: XCTestCase {
         let item = FileItem(name: "Performance", isFolder: false)
         container.mainContext.insert(item)
         try container.mainContext.save()
-        BoardStore.shared.saveDocumentImmediately(BoardDocument(elements: page(280)), id: item.itemID)
+        XCTAssertTrue(BoardStore.shared.saveDocumentImmediately(BoardDocument(elements: page(280)), id: item.itemID))
         defer { BoardStore.shared.deleteDocument(id: item.itemID) }
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)

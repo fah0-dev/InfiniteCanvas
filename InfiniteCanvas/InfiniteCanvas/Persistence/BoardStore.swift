@@ -34,50 +34,45 @@ final class BoardStore: @unchecked Sendable {
         boardsDirectory.appendingPathComponent("\(id.uuidString).board")
     }
 
-    func loadDocument(id: UUID) -> BoardDocument {
-        let url = documentURL(for: id)
-        guard let data = try? Data(contentsOf: url) else { return BoardDocument() }
+    private func loadDocument(id: UUID) throws -> BoardDocument {
         do {
+            let data = try Data(contentsOf: documentURL(for: id))
             return try JSONDecoder().decode(BoardDocument.self, from: data)
-        } catch {
-            // Keep a copy of the unreadable file, otherwise the next save would overwrite it.
-            let backup = url.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))")
-            try? FileManager.default.copyItem(at: url, to: backup)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // A newly created blank board has no file until its first save.
             return BoardDocument()
         }
     }
 
-    /// Reads a board without blocking the interface. Waits for saves of the board still in progress.
-    func openDocument(id: UUID) async -> BoardDocument {
-        await withCheckedContinuation { continuation in
-            ioQueue.async { continuation.resume(returning: self.loadDocument(id: id)) }
-        }
-    }
-
-    /// Encodes and writes on the I/O queue so autosaves never stall drawing. Returns once written.
-    func saveDocument(_ document: BoardDocument, id: UUID) async {
-        await withCheckedContinuation { continuation in
+    func openDocument(id: UUID) async throws -> BoardDocument {
+        try await withCheckedThrowingContinuation { continuation in
             ioQueue.async {
-                self.write(document, id: id)
-                continuation.resume()
+                continuation.resume(with: Result { try self.loadDocument(id: id) })
             }
         }
     }
 
-    private func write(_ document: BoardDocument, id: UUID) {
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: documentURL(for: id), options: .atomic)
+    func saveDocument(_ document: BoardDocument, id: UUID) async -> Bool {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: self.write(document, id: id))
+            }
+        }
     }
 
-    /// Synchronous variant used when the board is closing. Runs on the same serial queue as
-    /// `saveDocument` so an earlier queued autosave can never land after the final state.
-    func saveDocumentImmediately(_ document: BoardDocument, id: UUID) {
+    private func write(_ document: BoardDocument, id: UUID) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(document)
+            try data.write(to: documentURL(for: id), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Serialize the final write behind any in-flight autosave.
+    func saveDocumentImmediately(_ document: BoardDocument, id: UUID) -> Bool {
         ioQueue.sync { write(document, id: id) }
-    }
-
-    /// Returns once every save that was started has reached the disk.
-    func finishSaving() {
-        ioQueue.sync {}
     }
 
     func deleteDocument(id: UUID) {

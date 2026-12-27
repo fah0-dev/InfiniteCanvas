@@ -49,12 +49,12 @@ struct FileLibrary {
     }
 
     @discardableResult
-    func createBoard(fromTemplate template: BoardTemplateKind, in parentID: UUID?, isDark: Bool) -> FileItem {
+    func createBoard(fromTemplate template: BoardTemplateKind, in parentID: UUID?, isDark: Bool) -> FileItem? {
         let title = uniqueName(base: template.defaultBoardName, parentID: parentID)
         let item = FileItem(name: title, isFolder: false, parentID: parentID)
         let elements = template.buildElements()
         let document = BoardDocument(elements: elements, initialized: false)
-        BoardStore.shared.saveDocumentImmediately(document, id: item.itemID)
+        guard BoardStore.shared.saveDocumentImmediately(document, id: item.itemID) else { return nil }
         let preview = BoardRenderer.thumbnail(elements: elements, isDark: isDark)
         item.thumbnailName = BoardStore.shared.saveThumbnail(preview, for: item.itemID, previousName: nil)
         SearchIndexStore.shared.updateIndex(for: item.itemID, elements: elements, recognizeHandwriting: false)
@@ -68,7 +68,7 @@ struct FileLibrary {
         guard let unpacked = BoardArchive.unpack(data: data) else { return nil }
         let title = uniqueName(base: unpacked.title, parentID: parentID)
         let item = FileItem(name: title, isFolder: false, parentID: parentID)
-        BoardStore.shared.saveDocumentImmediately(unpacked.document, id: item.itemID)
+        guard BoardStore.shared.saveDocumentImmediately(unpacked.document, id: item.itemID) else { return nil }
         if !unpacked.document.elements.isEmpty {
             let preview = BoardRenderer.thumbnail(elements: unpacked.document.elements, isDark: isDark)
             item.thumbnailName = BoardStore.shared.saveThumbnail(preview, for: item.itemID, previousName: nil)

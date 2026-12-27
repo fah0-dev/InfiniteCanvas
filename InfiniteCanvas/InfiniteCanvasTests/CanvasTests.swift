@@ -3,6 +3,53 @@ import XCTest
 @testable import InfiniteCanvas
 
 final class CanvasTests: XCTestCase {
+    // MARK: Document persistence
+
+    func testOpeningCorruptBoardPreservesOriginal() async throws {
+        let store = BoardStore.shared
+        let id = UUID()
+        let url = store.documentURL(for: id)
+        let bytes = Data("{".utf8)
+        try bytes.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        do {
+            _ = try await store.openDocument(id: id)
+            XCTFail("A damaged board must not open as a blank document")
+        } catch is DecodingError {
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+    }
+
+    func testFailedAutosaveKeepsPreviousDocument() async throws {
+        let store = BoardStore.shared
+        let id = UUID()
+        let url = store.documentURL(for: id)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let blank = try await store.openDocument(id: id)
+        XCTAssertEqual(blank, BoardDocument())
+
+        let original = BoardDocument(gridEnabled: true)
+        XCTAssertTrue(store.saveDocumentImmediately(original, id: id))
+        var invalid = original
+        invalid.camera.zoom = .nan
+        let saved = await store.saveDocument(invalid, id: id)
+        XCTAssertFalse(saved)
+        let reopened = try await store.openDocument(id: id)
+        XCTAssertEqual(reopened, original)
+    }
+
+    func testOlderSaveCannotClearNewEdits() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        engine.markDirty()
+        let previous = engine.revision
+        engine.markDirty()
+        engine.markSaved(revision: previous)
+        XCTAssertTrue(engine.isDirty)
+        engine.markSaved(revision: engine.revision)
+        XCTAssertFalse(engine.isDirty)
+    }
+
     // MARK: Highlighter
 
     private func highlight(from start: CGPoint, to end: CGPoint, color: RGBAColor = Palette.highlightPink) -> BoardElement {

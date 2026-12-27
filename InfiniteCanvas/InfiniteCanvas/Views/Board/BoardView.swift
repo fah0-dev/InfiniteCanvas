@@ -13,12 +13,24 @@ struct ExportFile: Identifiable {
 struct BoardView: View {
     let item: FileItem
     @State private var engine: CanvasEngine?
+    @State private var openFailed = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack {
             Color(uiColor: Theme.dynamic(0xFDFDFB, 0x141416)).ignoresSafeArea()
             if let engine {
                 BoardScreen(item: item, engine: engine)
+            } else if openFailed {
+                ContentUnavailableView {
+                    Label("Couldn't Open Board", systemImage: "doc.badge.ellipsis")
+                } description: {
+                    Text("The board couldn't be read. Its file has been left unchanged.")
+                } actions: {
+                    Button("Back to Files") { dismiss() }
+                }
+            } else {
+                ProgressView()
             }
         }
         .navigationBarBackButtonHidden(true)
@@ -26,8 +38,12 @@ struct BoardView: View {
         .task {
             guard engine == nil else { return }
             CrashDiagnostics.shared.recordBreadcrumb("Opening board \(item.name)")
-            let document = await BoardStore.shared.openDocument(id: item.itemID)
-            engine = CanvasEngine(boardID: item.itemID, document: document)
+            do {
+                let document = try await BoardStore.shared.openDocument(id: item.itemID)
+                engine = CanvasEngine(boardID: item.itemID, document: document)
+            } catch {
+                openFailed = true
+            }
         }
     }
 }
@@ -297,25 +313,39 @@ private struct BoardScreen: View {
 
     // MARK: Autosave
 
+    @State private var reportedSaveFailure = false
+
     private func autosave() async {
-        guard engine.consumeDirty() else { return }
-        await BoardStore.shared.saveDocument(engine.snapshotDocument(), id: item.itemID)
+        guard engine.isDirty else { return }
+        let revision = engine.revision
+        if await BoardStore.shared.saveDocument(engine.snapshotDocument(), id: item.itemID) {
+            engine.markSaved(revision: revision)
+            reportedSaveFailure = false
+        } else if engine.isDirty && !reportedSaveFailure && errorMessage == nil {
+            reportedSaveFailure = true
+            errorMessage = "Autosave failed. Check available storage. The app will retry while this board is open."
+        }
     }
 
-    private func saveNow() {
-        if engine.consumeDirty() {
-            BoardStore.shared.saveDocumentImmediately(engine.snapshotDocument(), id: item.itemID)
-        } else {
-            BoardStore.shared.finishSaving()
+    @discardableResult
+    private func saveNow() -> Bool {
+        if engine.isDirty {
+            guard BoardStore.shared.saveDocumentImmediately(engine.snapshotDocument(), id: item.itemID) else {
+                errorMessage = "The board couldn't be saved. Check available storage and try again."
+                return false
+            }
+            engine.markSaved(revision: engine.revision)
+            reportedSaveFailure = false
         }
         ColorUsageStore.shared.save()
-        guard engine.thumbnailIsOutdated else { return }
+        guard engine.thumbnailIsOutdated else { return true }
         engine.thumbnailIsOutdated = false
         let currentElements = engine.elements
         writeThumbnail(for: currentElements)
         SearchIndexStore.shared.updateIndex(for: item.itemID, elements: currentElements)
         item.updatedAt = .now
         try? modelContext.save()
+        return true
     }
 
     private func writeThumbnail(for elements: [BoardElement]) {
@@ -332,8 +362,7 @@ private struct BoardScreen: View {
 
     private func saveAndClose() {
         engine.commitTextEditing()
-        saveNow()
-        dismiss()
+        if saveNow() { dismiss() }
     }
 
     // MARK: Import
