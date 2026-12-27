@@ -64,8 +64,13 @@ struct ExplorerContentView: View {
     @State private var libraryError: String?
 
     private var library: FileLibrary { FileLibrary(context: modelContext) }
-    private var diagnostics = CrashDiagnostics.shared
-    private var searchIndex = SearchIndexStore.shared
+    private let diagnostics = CrashDiagnostics.shared
+    private let searchIndex = SearchIndexStore.shared
+
+    init(parentID: UUID?, isRoot: Bool) {
+        self.parentID = parentID
+        self.isRoot = isRoot
+    }
 
     private var layout: ExplorerLayout {
         ExplorerLayout(rawValue: layoutRaw) ?? .grid
