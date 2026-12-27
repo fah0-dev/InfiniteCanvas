@@ -841,6 +841,17 @@ final class CanvasEngine {
         return chart.id
     }
 
+    /// Inserts a coordinate plane in the middle of the screen as one selected, undoable group.
+    func addGraph(range: Int, curves: [GraphBuilder.Curve]) {
+        commitTextEditing()
+        let built = GraphBuilder.elements(center: defaultInsertionCenter(), range: range, curves: curves)
+        perform {
+            elements.append(contentsOf: built)
+            selection = Set(built.map(\.id))
+        }
+        activeTool = .selection
+    }
+
     @discardableResult
     func addChartFromTable(_ tableID: UUID, kind: ChartData.ChartKind) -> UUID? {
         guard let tableElement = element(tableID), let data = tableElement.tableData else { return nil }

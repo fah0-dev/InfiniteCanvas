@@ -251,22 +251,6 @@ struct ExplorerContentView: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
 
-                Menu {
-                    ForEach(BoardTemplateKind.allCases) { template in
-                        Button {
-                            createFromTemplate(template)
-                        } label: {
-                            Label(template.title, systemImage: template.symbolName)
-                        }
-                    }
-                } label: {
-                    Label("Templates", systemImage: "square.grid.2x2")
-                        .font(Theme.uiFont(15, weight: .semibold))
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-
                 Button {
                     createFolder()
                 } label: {
@@ -413,18 +397,6 @@ struct ExplorerContentView: View {
                     Label("New Board", systemImage: "square.and.pencil")
                 }
 
-                Menu {
-                    ForEach(BoardTemplateKind.allCases) { template in
-                        Button {
-                            createFromTemplate(template)
-                        } label: {
-                            Label(template.title, systemImage: template.symbolName)
-                        }
-                    }
-                } label: {
-                    Label("New from Template", systemImage: "square.grid.2x2")
-                }
-
                 Button {
                     createFolder()
                 } label: {
@@ -496,14 +468,6 @@ struct ExplorerContentView: View {
 
     private func createBoard() {
         let item = library.createBoard(in: parentID)
-        openedBoard = BoardRoute(boardID: item.itemID)
-    }
-
-    private func createFromTemplate(_ template: BoardTemplateKind) {
-        guard let item = library.createBoard(fromTemplate: template, in: parentID, isDark: colorScheme == .dark) else {
-            libraryError = "Couldn't save the template. Check available storage and try again."
-            return
-        }
         openedBoard = BoardRoute(boardID: item.itemID)
     }
 

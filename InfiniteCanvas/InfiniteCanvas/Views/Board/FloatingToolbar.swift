@@ -4,6 +4,7 @@ struct FloatingToolbar: View {
     let engine: CanvasEngine
     let onPickImage: () -> Void
     @AppStorage(ToolbarEdge.key) private var edge: ToolbarEdge = .bottom
+    @State private var showGraph = false
 
     var body: some View {
         ViewThatFits(in: edge.isColumn ? .vertical : .horizontal) {
@@ -15,6 +16,9 @@ struct FloatingToolbar: View {
         .floatingCard(cornerRadius: 22)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("floatingToolbar")
+        .sheet(isPresented: $showGraph) {
+            GraphSheet(engine: engine)
+        }
     }
 
     private var tools: some View {
@@ -22,6 +26,9 @@ struct FloatingToolbar: View {
         return layout {
             ForEach(BoardTool.paletteTools) { tool in
                 toolButton(tool)
+                if tool == .diamond {
+                    graphButton
+                }
                 if tool == .laser || tool == .diamond {
                     divider
                 }
@@ -35,6 +42,20 @@ struct FloatingToolbar: View {
     }
 
     private var buttonSize: CGFloat { edge.isColumn ? 34 : 42 }
+
+    private var graphButton: some View {
+        Button {
+            showGraph = true
+        } label: {
+            Image(systemName: "chart.xyaxis.line")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Color.textPrimary)
+                .frame(width: buttonSize, height: buttonSize)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Graph")
+    }
 
     private var insertMenu: some View {
         let specialActive = engine.activeTool == .stickyNote || engine.activeTool == .studyTape || engine.activeTool == .frame
@@ -73,18 +94,6 @@ struct FloatingToolbar: View {
                 } label: {
                     Label("Vector Chart (رسم بياني)", systemImage: "chart.bar.xaxis")
                 }
-            }
-
-            Menu {
-                ForEach(BoardTemplateKind.allCases) { template in
-                    Button {
-                        engine.insertTemplate(template)
-                    } label: {
-                        Label(template.title, systemImage: template.symbolName)
-                    }
-                }
-            } label: {
-                Label("Templates (قوالب جاهزة)", systemImage: "square.grid.3x1.below.line.grid.1x2")
             }
         } label: {
             Image(systemName: "plus.square.on.square")
