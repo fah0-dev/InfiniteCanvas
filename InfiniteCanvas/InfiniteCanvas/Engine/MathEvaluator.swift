@@ -22,6 +22,9 @@ enum MathEvaluator {
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = true
+        formatter.groupingSeparator = ","
+        formatter.groupingSize = 3
         formatter.minimumFractionDigits = 0
         formatter.maximumFractionDigits = abs(value - value.rounded()) < 1e-9 ? 0 : 2
         return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
@@ -158,21 +161,20 @@ enum MathEvaluator {
                 let op = chars[index]
                 guard op == "+" || op == "-" else { break }
                 index += 1
-                guard let rhs = parseTerm() else { return nil }
-                // Support financial percentage addition/subtraction: `1000 + 15%` = `1150`.
-                if index < chars.count, chars[index] == "%" {
-                    index += 1
-                    let delta = lhs * (rhs / 100)
-                    lhs = op == "+" ? lhs + delta : lhs - delta
-                } else {
-                    lhs = op == "+" ? lhs + rhs : lhs - rhs
-                }
+                guard let rhs = parseTerm(relativeTo: lhs) else { return nil }
+                lhs = op == "+" ? lhs + rhs : lhs - rhs
             }
             return lhs
         }
 
-        private mutating func parseTerm() -> Double? {
+        private mutating func parseTerm(relativeTo subtotal: Double? = nil) -> Double? {
             guard var lhs = parsePower() else { return nil }
+            // parsePower already divided by 100. Only standalone percentages
+            // after + or - are relative to the running subtotal.
+            if let subtotal, index > 0, chars[index - 1] == "%",
+               index == chars.count || "+-)".contains(chars[index]) {
+                lhs *= subtotal
+            }
             while index < chars.count {
                 let op = chars[index]
                 guard op == "*" || op == "/" else { break }

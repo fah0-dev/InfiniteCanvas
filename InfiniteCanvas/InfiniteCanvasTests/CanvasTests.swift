@@ -157,6 +157,9 @@ final class CanvasTests: XCTestCase {
         engine.enhancesHandwriting = true
         engine.addStrokeElement(shaky)
         XCTAssertNotEqual(engine.elements[1].points, shaky.points)
+        XCTAssertNotEqual(engine.elements[0].id, engine.elements[1].id)
+        engine.undo()
+        XCTAssertEqual(engine.elements.map { $0.id }, [shaky.id])
     }
 
     func testEnhanceStraightensSlantedLine() {
@@ -599,6 +602,8 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(MathEvaluator.evaluate("4,500 * 12"), 54_000)
         XCTAssertEqual(MathEvaluator.evaluate("٤٥٠٠ * ١٢"), 54_000)
         XCTAssertEqual(MathEvaluator.evaluate("1000 + 15%"), 1_150)
+        XCTAssertEqual(MathEvaluator.evaluate("1000 - 15%"), 850)
+        XCTAssertEqual(MathEvaluator.evaluate("1000 + 200 * 15%"), 1_030)
         XCTAssertEqual(
             MathEvaluator.resolveEquations(in: "الإيراد السنوي: ٤٥٠٠ * ١٢ ="),
             "الإيراد السنوي: ٤٥٠٠ * ١٢ = 54,000"

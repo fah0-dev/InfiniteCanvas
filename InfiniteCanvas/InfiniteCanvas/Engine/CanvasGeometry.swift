@@ -1080,6 +1080,19 @@ enum CanvasGeometry {
         for element in elements.reversed() where (element.kind == .text || element.kind == .stickyNote) && !element.isLocked {
             let elemBox = boundingBox(of: element)
             guard elemBox.insetBy(dx: -8, dy: -8).intersects(lassoBox) else { continue }
+            // A fully enclosed frame includes all text, even when RTL glyphs
+            // are offset by the extra width of the text layout container.
+            if corners(of: element).allSatisfy({ isPointInPolygon($0, polygon: rawPolygon) }) {
+                return LassoCorrectionCapture(
+                    kind: .digitalText(
+                        elementID: element.id,
+                        subrange: NSRange(location: 0, length: element.text.utf16.count),
+                        extractedText: element.text,
+                        isFullElement: true
+                    ),
+                    targetWorldBox: elemBox
+                )
+            }
             let localPoly = rawPolygon.map { localPoint(fromWorld: $0, in: element) }
             if let span = TextLayout.circledTextSpan(in: element, localPolygon: localPoly) {
                 let topLeftWorld = worldPoint(fromLocal: span.localBox.origin, in: element)

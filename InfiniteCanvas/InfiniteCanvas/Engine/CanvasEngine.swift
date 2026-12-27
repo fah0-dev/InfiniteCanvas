@@ -759,6 +759,8 @@ final class CanvasEngine {
     }
 
     func addElement(_ element: BoardElement, select: Bool = true) {
+        var element = element
+        if self.element(element.id) != nil { element.id = UUID() }
         perform {
             if element.kind == .frame {
                 let insertAt = elements.firstIndex(where: { $0.kind != .frame }) ?? elements.endIndex
@@ -916,6 +918,8 @@ final class CanvasEngine {
 
     func addStrokeElement(_ element: BoardElement) {
         var element = element
+        // Undo snapshots index each insertion by its own identity.
+        if self.element(element.id) != nil { element.id = UUID() }
         element.naturalZoom = camera.zoom
         if enhancesHandwriting, element.isPenStroke {
             element = HandwritingEnhancer.smoothed(element, unit: 1 / camera.zoom)
