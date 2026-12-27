@@ -157,8 +157,9 @@ final class CrashDiagnostics: NSObject, MXMetricManagerSubscriber, @unchecked Se
     }
 
     private func installUncaughtExceptionHandler() {
-        let dir = directory
         NSSetUncaughtExceptionHandler { exception in
+            // A C callback cannot capture local variables or self.
+            let dir = CrashDiagnostics.shared.directory
             let crumbsURL = dir.appendingPathComponent("last_session_breadcrumbs.txt")
             let crumbs = (try? String(contentsOf: crumbsURL, encoding: .utf8)) ?? ""
             let stack = exception.callStackSymbols.joined(separator: "\n")
