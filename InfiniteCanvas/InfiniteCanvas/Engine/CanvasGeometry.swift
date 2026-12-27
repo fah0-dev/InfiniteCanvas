@@ -692,12 +692,31 @@ enum CanvasGeometry {
             maxY = minY + newHeight
         }
 
+        var updated = element
+        if element.kind == .text {
+            let scale = max(min(max(newWidth / oldWidth, newHeight / oldHeight), 20), 0.1)
+            let newFontSize = min(max(element.style.fontSize * scale, 8), 320)
+            let fitted = TextLayout.size(of: element.text, fontSize: newFontSize, fontStyle: element.style.fontStyle)
+            let anchorX = draggedLocal.x < fixedLocal.x ? fixedLocal.x - fitted.width * 0.5 : fixedLocal.x + fitted.width * 0.5
+            let anchorY = draggedLocal.y < fixedLocal.y ? fixedLocal.y - fitted.height * 0.5 : fixedLocal.y + fitted.height * 0.5
+            let localOffset = CGPoint(x: anchorX - oldWidth / 2, y: anchorY - oldHeight / 2)
+            let worldOffset = rotate(localOffset, by: element.rotation)
+            let center = CGPoint(x: element.center.x + worldOffset.x, y: element.center.y + worldOffset.y)
+            updated.style.fontSize = newFontSize
+            updated.frame = CGRect(
+                x: center.x - fitted.width / 2,
+                y: center.y - fitted.height / 2,
+                width: fitted.width,
+                height: fitted.height
+            )
+            return updated
+        }
+
         let localCenter = CGPoint(x: minX + newWidth / 2, y: minY + newHeight / 2)
         let offset = CGPoint(x: localCenter.x - oldWidth / 2, y: localCenter.y - oldHeight / 2)
         let rotatedOffset = rotate(offset, by: element.rotation)
         let newCenter = CGPoint(x: element.center.x + rotatedOffset.x, y: element.center.y + rotatedOffset.y)
 
-        var updated = element
         updated.frame = CGRect(
             x: newCenter.x - newWidth / 2,
             y: newCenter.y - newHeight / 2,
@@ -725,7 +744,7 @@ enum CanvasGeometry {
         var size = CGSize(width: element.frame.width * factor, height: element.frame.height * factor)
         if element.kind == .text {
             updated.style.fontSize = max(element.style.fontSize * factor, 1)
-            size = TextLayout.size(of: element.text, fontSize: updated.style.fontSize)
+            size = TextLayout.size(of: element.text, fontSize: updated.style.fontSize, fontStyle: updated.style.fontStyle)
         } else if element.kind == .stickyNote {
             updated.style.fontSize = max(element.style.fontSize * factor, 10)
         } else if !keepsPenWidth || element.style.isHighlighter {
@@ -875,5 +894,223 @@ enum CanvasGeometry {
             )
         }
         return BoardElement(kind: .stroke, frame: frame, style: style, points: local)
+    }
+
+    // MARK: Lasso Polygon & Sub-Stroke / Sub-Text Correction Capture
+
+    /// Captures what lies inside a freehand `Correction Tool` lasso loop without modifying the board until `Apply`.
+    struct LassoCorrectionCapture {
+        enum Kind {
+            /// Handwritten strokes (including optional sub-strokes sliced cleanly at the lasso border so neighboring connected words stay untouched).
+            case handwriting(
+                capturedStrokes: [BoardElement],
+                completelyRemovedIDs: Set<UUID>,
+                splitReplacements: [(originalID: UUID, outsidePieces: [BoardElement])]
+            )
+            /// Existing digital `.text` or `.stickyNote` element (either the entire text or just the circled word sub-range).
+            case digitalText(
+                elementID: UUID,
+                subrange: NSRange,
+                extractedText: String,
+                isFullElement: Bool
+            )
+            case empty
+        }
+
+        let kind: Kind
+        let targetWorldBox: CGRect
+    }
+
+    static func pointsBoundingBox(_ points: [CGPoint]) -> CGRect {
+        guard let first = points.first else { return .zero }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for p in points.dropFirst() {
+            minX = min(minX, p.x)
+            maxX = max(maxX, p.x)
+            minY = min(minY, p.y)
+            maxY = max(maxY, p.y)
+        }
+        return CGRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+    }
+
+    /// Even-odd ray-casting point-in-polygon test in 2D coordinates.
+    static func isPointInPolygon(_ point: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            let pi = polygon[i]
+            let pj = polygon[j]
+            if ((pi.y > point.y) != (pj.y > point.y)) {
+                let intersectX = (pj.x - pi.x) * (point.y - pi.y) / (pj.y - pi.y) + pi.x
+                if point.x < intersectX {
+                    inside.toggle()
+                }
+            }
+            j = i
+        }
+        return inside
+    }
+
+    /// Evaluates a freehand lasso polygon against `elements`, isolating ONLY the circled handwriting strokes
+    /// (splitting long multi-word strokes at the lasso boundary if needed) OR the circled digital text word(s),
+    /// while strictly ignoring neighboring words, locked elements, shapes, images, and highlighters.
+    static func captureCorrectionTarget(
+        inLasso rawPolygon: [CGPoint],
+        elements: [BoardElement]
+    ) -> LassoCorrectionCapture {
+        guard rawPolygon.count >= 4 else {
+            return LassoCorrectionCapture(kind: .empty, targetWorldBox: pointsBoundingBox(rawPolygon))
+        }
+        let lassoBox = pointsBoundingBox(rawPolygon)
+        guard lassoBox.width >= 6, lassoBox.height >= 6 else {
+            return LassoCorrectionCapture(kind: .empty, targetWorldBox: lassoBox)
+        }
+
+        // 1. Check pen strokes inside the lasso polygon.
+        var capturedStrokes: [BoardElement] = []
+        var fullIDs: Set<UUID> = []
+        var splitRecords: [(originalID: UUID, outsidePieces: [BoardElement])] = []
+
+        for element in elements where element.isPenStroke && !element.isLocked && !element.points.isEmpty {
+            let strokeBox = boundingBox(of: element)
+            guard strokeBox.insetBy(dx: -8, dy: -8).intersects(lassoBox) else { continue }
+
+            // Dense world samples so a long cursive stroke spanning outside the lasso can be split cleanly.
+            var denseSamples: [(point: CGPoint, pressure: CGFloat, inside: Bool)] = []
+            denseSamples.reserveCapacity(element.points.count)
+            let subdivideStep: CGFloat = 4.0
+            for idx in element.points.indices {
+                let currW = worldPoint(fromLocal: element.points[idx].point, in: element)
+                if idx > 0, let prev = denseSamples.last {
+                    let dist = hypot(currW.x - prev.point.x, currW.y - prev.point.y)
+                    if dist > subdivideStep * 1.5 {
+                        let steps = min(Int((dist / subdivideStep).rounded(.up)), 64)
+                        let prevP = element.points[idx - 1].pressure
+                        let currP = element.points[idx].pressure
+                        if steps >= 2 {
+                            for s in 1..<steps {
+                                let t = CGFloat(s) / CGFloat(steps)
+                                let interp = CGPoint(
+                                    x: prev.point.x + (currW.x - prev.point.x) * t,
+                                    y: prev.point.y + (currW.y - prev.point.y) * t
+                                )
+                                denseSamples.append((interp, prevP + (currP - prevP) * t, isPointInPolygon(interp, polygon: rawPolygon)))
+                            }
+                        }
+                    }
+                }
+                denseSamples.append((currW, element.points[idx].pressure, isPointInPolygon(currW, polygon: rawPolygon)))
+            }
+
+            let insideCount = denseSamples.filter(\.inside).count
+            if insideCount == 0 {
+                // Rescue tiny diacritic dot right on the inner rim (`distance <= 5pt` to polygon interior when dot box is inside lassoBox).
+                let isTinyDot = hypot(strokeBox.width, strokeBox.height) < 12 && element.points.count <= 6
+                if isTinyDot && lassoBox.contains(element.center) && isPointNearPolygonInterior(element.center, polygon: rawPolygon, tolerance: 5) {
+                    capturedStrokes.append(element)
+                    fullIDs.insert(element.id)
+                }
+                continue
+            }
+
+            let insideShare = CGFloat(insideCount) / CGFloat(denseSamples.count)
+            let outsideSpanWidth = max(lassoBox.minX - strokeBox.minX, 0) + max(strokeBox.maxX - lassoBox.maxX, 0)
+
+            // Whole stroke belongs inside the circled target.
+            if insideShare >= 0.72 || (insideShare >= 0.50 && outsideSpanWidth < 22) {
+                capturedStrokes.append(element)
+                fullIDs.insert(element.id)
+                continue
+            }
+
+            // Partial multi-word stroke: slice inside chunks vs outside chunks so neighboring words stay untouched!
+            if insideCount >= 2 && outsideSpanWidth >= 18 {
+                var inChunks: [[(point: CGPoint, pressure: CGFloat)]] = []
+                var outChunks: [[(point: CGPoint, pressure: CGFloat)]] = []
+                var currentRun: [(point: CGPoint, pressure: CGFloat)] = []
+                var currentIsInside = denseSamples[0].inside
+
+                for s in denseSamples {
+                    if s.inside != currentIsInside {
+                        if !currentRun.isEmpty {
+                            if currentIsInside { inChunks.append(currentRun) } else { outChunks.append(currentRun) }
+                        }
+                        currentRun = [(s.point, s.pressure)]
+                        currentIsInside = s.inside
+                    } else {
+                        currentRun.append((s.point, s.pressure))
+                    }
+                }
+                if !currentRun.isEmpty {
+                    if currentIsInside { inChunks.append(currentRun) } else { outChunks.append(currentRun) }
+                }
+
+                let insideElements: [BoardElement] = inChunks.compactMap { chunk in
+                    guard var piece = strokeElement(worldPoints: chunk, style: element.style) else { return nil }
+                    piece.naturalZoom = element.naturalZoom
+                    return piece
+                }
+                let outsideElements: [BoardElement] = outChunks.compactMap { chunk in
+                    guard var piece = strokeElement(worldPoints: chunk, style: element.style) else { return nil }
+                    piece.naturalZoom = element.naturalZoom
+                    piece.groupID = element.groupID
+                    return piece
+                }
+                if !insideElements.isEmpty {
+                    capturedStrokes.append(contentsOf: insideElements)
+                    splitRecords.append((element.id, outsideElements))
+                }
+            }
+        }
+
+        if !capturedStrokes.isEmpty {
+            let box = boundingBox(of: capturedStrokes) ?? lassoBox
+            return LassoCorrectionCapture(
+                kind: .handwriting(
+                    capturedStrokes: capturedStrokes,
+                    completelyRemovedIDs: fullIDs,
+                    splitReplacements: splitRecords
+                ),
+                targetWorldBox: box
+            )
+        }
+
+        // 2. Otherwise check digital `.text` and `.stickyNote` elements inside the lasso!
+        for element in elements.reversed() where (element.kind == .text || element.kind == .stickyNote) && !element.isLocked {
+            let elemBox = boundingBox(of: element)
+            guard elemBox.insetBy(dx: -8, dy: -8).intersects(lassoBox) else { continue }
+            let localPoly = rawPolygon.map { localPoint(fromWorld: $0, in: element) }
+            if let span = TextLayout.circledTextSpan(in: element, localPolygon: localPoly) {
+                let topLeftWorld = worldPoint(fromLocal: span.localBox.origin, in: element)
+                let bottomRightWorld = worldPoint(fromLocal: CGPoint(x: span.localBox.maxX, y: span.localBox.maxY), in: element)
+                let worldSpanBox = span.isFullText ? elemBox : normalizedRect(topLeftWorld, bottomRightWorld)
+                return LassoCorrectionCapture(
+                    kind: .digitalText(
+                        elementID: element.id,
+                        subrange: span.range,
+                        extractedText: span.substring,
+                        isFullElement: span.isFullText
+                    ),
+                    targetWorldBox: worldSpanBox
+                )
+            }
+        }
+
+        return LassoCorrectionCapture(kind: .empty, targetWorldBox: lassoBox)
+    }
+
+    private static func isPointNearPolygonInterior(_ point: CGPoint, polygon: [CGPoint], tolerance: CGFloat) -> Bool {
+        for offset in [
+            CGPoint(x: tolerance, y: 0),
+            CGPoint(x: -tolerance, y: 0),
+            CGPoint(x: 0, y: tolerance),
+            CGPoint(x: 0, y: -tolerance),
+        ] {
+            if isPointInPolygon(CGPoint(x: point.x + offset.x, y: point.y + offset.y), polygon: polygon) {
+                return true
+            }
+        }
+        return false
     }
 }

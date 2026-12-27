@@ -31,10 +31,10 @@ struct FloatingToolbar: View {
             divider
             moveMenu
         }
-        .padding(edge.isColumn ? 6 : 8)
+        .padding(edge.isColumn ? 5 : 8)
     }
 
-    private var buttonSize: CGFloat { edge.isColumn ? 38 : 42 }
+    private var buttonSize: CGFloat { edge.isColumn ? 34 : 42 }
 
     private var insertMenu: some View {
         let specialActive = engine.activeTool == .stickyNote || engine.activeTool == .studyTape || engine.activeTool == .frame
@@ -138,7 +138,7 @@ struct FloatingToolbar: View {
     private var divider: some View {
         Rectangle()
             .fill(Color.panelBorder)
-            .frame(width: edge.isColumn ? 24 : 1, height: edge.isColumn ? 1 : 24)
-            .padding(edge.isColumn ? .vertical : .horizontal, 3)
+            .frame(width: edge.isColumn ? 22 : 1, height: edge.isColumn ? 1 : 24)
+            .padding(edge.isColumn ? .vertical : .horizontal, edge.isColumn ? 2 : 3)
     }
 }

@@ -42,7 +42,7 @@ struct TextEditorOverlay: View {
                 get: { engine.element(id)?.text ?? "" },
                 set: { engine.updateEditingText($0) }
             ), axis: .vertical)
-            .font(Font(TextLayout.font(size: fontSize)))
+            .font(Font(TextLayout.font(size: fontSize, fontStyle: element.style.fontStyle)))
             .foregroundStyle(inkColor)
             .tint(Color.accent)
             .textFieldStyle(.plain)
@@ -100,14 +100,15 @@ struct TextEditorOverlay: View {
             let color = element.style.stroke.adapted(forDarkMode: colorScheme == .dark).color
             let measured = TextLayout.size(
                 of: element.text.isEmpty ? "Type here" : element.text,
-                fontSize: element.style.fontSize
+                fontSize: element.style.fontSize,
+                fontStyle: element.style.fontStyle
             )
 
             TextField("Type here", text: Binding(
                 get: { engine.element(id)?.text ?? "" },
                 set: { engine.updateEditingText($0) }
             ), axis: .vertical)
-            .font(Font(TextLayout.font(size: fontSize)))
+            .font(Font(TextLayout.font(size: fontSize, fontStyle: element.style.fontStyle)))
             .foregroundStyle(color)
             .tint(Color.accent)
             .textFieldStyle(.plain)

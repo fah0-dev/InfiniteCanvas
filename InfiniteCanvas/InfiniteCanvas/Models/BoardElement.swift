@@ -185,25 +185,26 @@ struct ElementStyle: Codable, Hashable {
     var opacity: Double
     var fontSize: CGFloat
     var isHighlighter: Bool
+    var fontStyle: BoardFontStyle?
 
     static func pen(color: RGBAColor, width: CGFloat) -> ElementStyle {
-        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false)
+        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false, fontStyle: nil)
     }
 
     static func highlighter(color: RGBAColor, width: CGFloat) -> ElementStyle {
-        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: true)
+        ElementStyle(stroke: color, fill: nil, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: true, fontStyle: nil)
     }
 
     static func shape(stroke: RGBAColor, fill: RGBAColor?, width: CGFloat) -> ElementStyle {
-        ElementStyle(stroke: stroke, fill: fill, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false)
+        ElementStyle(stroke: stroke, fill: fill, strokeWidth: width, opacity: 1, fontSize: 28, isHighlighter: false, fontStyle: nil)
     }
 
-    static func text(color: RGBAColor, fontSize: CGFloat) -> ElementStyle {
-        ElementStyle(stroke: color, fill: nil, strokeWidth: 2, opacity: 1, fontSize: fontSize, isHighlighter: false)
+    static func text(color: RGBAColor, fontSize: CGFloat, fontStyle: BoardFontStyle? = nil) -> ElementStyle {
+        ElementStyle(stroke: color, fill: nil, strokeWidth: 2, opacity: 1, fontSize: fontSize, isHighlighter: false, fontStyle: fontStyle)
     }
 
-    static func sticky(fill: RGBAColor = Palette.fillYellow, text: RGBAColor = Palette.ink, fontSize: CGFloat = 22) -> ElementStyle {
-        ElementStyle(stroke: text, fill: fill, strokeWidth: 1.5, opacity: 1, fontSize: fontSize, isHighlighter: false)
+    static func sticky(fill: RGBAColor = Palette.fillYellow, text: RGBAColor = Palette.ink, fontSize: CGFloat = 22, fontStyle: BoardFontStyle? = nil) -> ElementStyle {
+        ElementStyle(stroke: text, fill: fill, strokeWidth: 1.5, opacity: 1, fontSize: fontSize, isHighlighter: false, fontStyle: fontStyle)
     }
 }
 
@@ -280,7 +281,7 @@ struct BoardElement: Identifiable, Equatable {
     }
 
     var supportsCornerResize: Bool {
-        kind != .text && !isLocked
+        !isLocked
     }
 
     var isHighlighterStroke: Bool {

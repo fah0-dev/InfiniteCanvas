@@ -9,6 +9,7 @@ struct PropertiesPanel: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var sizeDrag: (snapshot: [BoardElement], scale: CGFloat)?
+    @State private var fontGlyphAlertMessage: String?
 
     private var isDark: Bool { colorScheme == .dark }
     private var selected: [BoardElement] { engine.selectedElements }
@@ -148,6 +149,40 @@ struct PropertiesPanel: View {
                         }
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionLabel("Font")
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                        ForEach(BoardFontStyle.allCases) { fontStyle in
+                            let isPicked = currentStyle?.fontStyle == fontStyle
+                            Button {
+                                if let issue = engine.setSelectionFontStyle(fontStyle), let msg = issue.warningMessage {
+                                    fontGlyphAlertMessage = msg
+                                } else {
+                                    fontGlyphAlertMessage = nil
+                                }
+                            } label: {
+                                Text(fontStyle.fontDisplayName)
+                                    .font(Theme.uiFont(11.5, weight: .semibold))
+                                    .foregroundStyle(isPicked ? Color.accent : Color.textPrimary)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .background(
+                                        isPicked ? Color.accentSoft : Color.controlFill,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Font \(fontStyle.fontDisplayName)")
+                        }
+                    }
+                    if let fontGlyphAlertMessage {
+                        Text(fontGlyphAlertMessage)
+                            .font(Theme.uiFont(10.5, weight: .medium))
+                            .foregroundStyle(Color.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -175,6 +210,11 @@ struct PropertiesPanel: View {
             Divider().overlay(Color.panelBorder)
 
             VStack(spacing: 8) {
+                if hasInk {
+                    actionButton("Replace", "character.textbox") {
+                        engine.beginReplaceSelectedHandwriting()
+                    }
+                }
                 if hasInk || hasText || hasSticky {
                     HStack(spacing: 8) {
                         if hasInk {

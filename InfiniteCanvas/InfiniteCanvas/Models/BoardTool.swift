@@ -1,10 +1,12 @@
 import Foundation
+import UIKit
 
 enum BoardTool: String, CaseIterable, Identifiable, Codable {
     case selection
     case pen
     case highlighter
     case eraser
+    case correction
     case laser
     case rectangle
     case square
@@ -27,6 +29,7 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         case .pen: return "Pen"
         case .highlighter: return "Highlighter"
         case .eraser: return "Eraser"
+        case .correction: return "Correction"
         case .laser: return "Laser"
         case .rectangle: return "Rectangle"
         case .square: return "Square"
@@ -43,12 +46,22 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
         }
     }
 
+    private static let resolvedCorrectionSymbol: String = {
+        for candidate in ["lasso.badge.sparkles", "lasso.and.sparkles", "lasso"] {
+            if UIImage(systemName: candidate) != nil {
+                return candidate
+            }
+        }
+        return "lasso"
+    }()
+
     var symbolName: String {
         switch self {
         case .selection: return "cursorarrow"
         case .pen: return "pencil.tip"
         case .highlighter: return "highlighter"
         case .eraser: return "eraser"
+        case .correction: return Self.resolvedCorrectionSymbol
         case .laser: return "laser.burst"
         case .rectangle: return "rectangle"
         case .square: return "square"
@@ -80,7 +93,7 @@ enum BoardTool: String, CaseIterable, Identifiable, Codable {
 
     /// Primary tools kept in the main floating palette so the bar stays compact on every iPad size.
     static let paletteTools: [BoardTool] = [
-        .selection, .pen, .highlighter, .eraser, .laser,
+        .selection, .pen, .highlighter, .eraser, .correction, .laser,
         .rectangle, .square, .ellipse, .triangle, .diamond, .arrow, .line, .text
     ]
 }

@@ -32,6 +32,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         case creating(tool: BoardTool, startWorld: CGPoint)
         case marquee(startWorld: CGPoint)
         case erasing
+        case correctionLasso
         case fingerDrawing
         case laserPointing
     }
@@ -41,6 +42,8 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
     private var lastPinchScale: CGFloat = 1
     private var lastErasePoint: CGPoint?
     private var marqueeWorld: CGRect?
+    private var lassoScreenPoints: [CGPoint] = []
+    private var lassoWorldPoints: [CGPoint] = []
 
     /// Hold-to-Snap shape state while drawing a freehand stroke.
     private var holdTimer: Timer?
@@ -167,6 +170,7 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         overlay.update(
             selected: engine.selection.isEmpty ? [] : engine.selectedElements,
             marqueeWorld: marqueeWorld,
+            lassoScreenPoints: lassoScreenPoints,
             camera: engine.camera,
             isDark: isDark
         )
@@ -358,6 +362,10 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             engine.beginGestureEdit()
             engine.erase(from: world, to: world)
             engine.commitGestureEdit()
+        case .correction:
+            if engine.activeConversionSession != nil {
+                engine.cancelConversionSession()
+            }
         case .image, .laser:
             break
         default:
@@ -438,28 +446,34 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
 
         case .changed:
             guard !rawSamples.isEmpty else { return }
-            if case .erasing = interaction {
+            switch interaction {
+            case .erasing, .correctionLasso:
                 for sample in rawSamples {
                     pencilMaxTravel = max(pencilMaxTravel, hypot(sample.point.x - pencilStartScreen.x, sample.point.y - pencilStartScreen.y))
                     updatePointerInteraction(at: sample.point)
                 }
-            } else if let latest = rawSamples.last {
-                for sample in rawSamples {
-                    pencilMaxTravel = max(pencilMaxTravel, hypot(sample.point.x - pencilStartScreen.x, sample.point.y - pencilStartScreen.y))
+            default:
+                if let latest = rawSamples.last {
+                    for sample in rawSamples {
+                        pencilMaxTravel = max(pencilMaxTravel, hypot(sample.point.x - pencilStartScreen.x, sample.point.y - pencilStartScreen.y))
+                    }
+                    updatePointerInteraction(at: latest.point)
                 }
-                updatePointerInteraction(at: latest.point)
             }
             syncBoard()
 
         case .ended:
-            if case .erasing = interaction {
+            switch interaction {
+            case .erasing, .correctionLasso:
                 for sample in rawSamples {
                     pencilMaxTravel = max(pencilMaxTravel, hypot(sample.point.x - pencilStartScreen.x, sample.point.y - pencilStartScreen.y))
                     updatePointerInteraction(at: sample.point)
                 }
-            } else if let latest = rawSamples.last {
-                pencilMaxTravel = max(pencilMaxTravel, hypot(latest.point.x - pencilStartScreen.x, latest.point.y - pencilStartScreen.y))
-                updatePointerInteraction(at: latest.point)
+            default:
+                if let latest = rawSamples.last {
+                    pencilMaxTravel = max(pencilMaxTravel, hypot(latest.point.x - pencilStartScreen.x, latest.point.y - pencilStartScreen.y))
+                    updatePointerInteraction(at: latest.point)
+                }
             }
             let endScreen = rawSamples.last?.point ?? pencilStartScreen
             let wasTap = pencilMaxTravel < 7
@@ -676,6 +690,16 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
             return
         }
 
+        if tool == .correction {
+            if engine.activeConversionSession != nil {
+                engine.cancelConversionSession()
+            }
+            interaction = .correctionLasso
+            lassoScreenPoints = [screenPoint]
+            lassoWorldPoints = [world]
+            return
+        }
+
         if tool == .selection {
             if !engine.selectionHasLocked,
                let handle = CanvasGeometry.hitTestHandle(elements: engine.selectedElements, camera: engine.camera, screenPoint: screenPoint) {
@@ -801,6 +825,13 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
         case .erasing:
             erase(to: world)
 
+        case .correctionLasso:
+            if let prev = lassoScreenPoints.last, hypot(screenPoint.x - prev.x, screenPoint.y - prev.y) < 3 {
+                break
+            }
+            lassoScreenPoints.append(screenPoint)
+            lassoWorldPoints.append(world)
+
         case .fingerDrawing:
             if snappedFromHold != nil {
                 updateSnappedShapeIfNeeded(at: screenPoint)
@@ -850,6 +881,19 @@ final class CanvasHostView: UIView, UIGestureRecognizerDelegate {
                 engine.cancelGestureEdit()
             } else {
                 engine.commitGestureEdit()
+            }
+
+        case .correctionLasso:
+            let capturedWorld = lassoWorldPoints
+            let capturedScreen = lassoScreenPoints
+            // Automatically clear the visual lasso circle immediately on touch lift.
+            lassoScreenPoints.removeAll()
+            lassoWorldPoints.removeAll()
+            if !cancelled, capturedWorld.count >= 4 {
+                let screenBox = CanvasGeometry.pointsBoundingBox(capturedScreen)
+                if screenBox.width >= 12 || screenBox.height >= 12 {
+                    engine.beginLassoCorrection(worldPolygon: capturedWorld)
+                }
             }
 
         case .fingerDrawing:

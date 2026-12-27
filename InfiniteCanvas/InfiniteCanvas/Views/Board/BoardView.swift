@@ -100,6 +100,7 @@ private struct BoardScreen: View {
             }
 
             TextEditorOverlay(engine: engine)
+            HandwritingConversionOverlay(engine: engine)
         }
         .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
         .fileImporter(
@@ -137,6 +138,7 @@ private struct BoardScreen: View {
             Text(errorMessage ?? "")
         }
         .task {
+            HandwritingReader.prewarm()
             engine.fingerDraws = fingerDrawing
             engine.enhancesHandwriting = enhancesHandwriting
             engine.partialEraser = partialEraser

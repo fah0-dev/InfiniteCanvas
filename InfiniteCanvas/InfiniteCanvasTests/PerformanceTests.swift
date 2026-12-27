@@ -123,6 +123,127 @@ final class PerformanceTests: XCTestCase {
         check(writing: writing, erasing: erasing, panning: panning)
     }
 
+    /// Release-mode empirical HTR benchmark comparing Naive Legacy OCR vs Hybrid Online-Stroke HTR
+    /// (Pre- and Post-Personalization) across CER, WER, single-word/sentence/paragraph latency, cache speed, and RAM.
+    func testHandwritingRecognitionBenchmarkSuite() async throws {
+        BoardFontRegistry.registerBundledFonts()
+        HandwritingReader.prewarm()
+        try? await Task.sleep(for: .milliseconds(250))
+
+        let cleanCorpus: [String] = [
+            "السلام عليكم ورحمة الله",
+            "دراسة جدوى المشروع",
+            "صافي الربح الشهري",
+            "Infinite Canvas Notes",
+            "Financial Plan 2026",
+        ]
+
+        let messyCorpus: [String] = [
+            "أن في الكحوليات ينطق مقطع (OH)",
+            "السلام عليكم ورحمة الله",
+            "صافي الربح 1250",
+            "وش رأيك في الخطة",
+            "مراجعة اختبار الكيمياء",
+        ]
+
+        let suiteName = "PerfHTRBenchmarkDefaults"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = HandwritingLearningStore(storageURL: nil, defaults: defaults, loadExisting: false)
+
+        let memBeforeMB = Self.memory()
+
+        // 1. Clean Corpus CER / WER
+        var cleanBaseCER = 0.0, cleanHybridCER = 0.0, cleanHybridWER = 0.0
+        for (i, sample) in cleanCorpus.enumerated() {
+            let prof: HandwritingBenchmarkSupport.DegradationProfile =
+                BoardFontStyle.containsArabicCharacters(sample) ? .cleanArabic(seed: UInt64(100 + i)) : .cleanEnglish(seed: UInt64(200 + i))
+            let strokes = HandwritingBenchmarkSupport.synthesizeHandwriting(sample, profile: prof)
+            let baseText = (try? HandwritingBenchmarkSupport.naiveBaselineRecognize(strokes)) ?? ""
+            let hyb = try await HandwritingReader.recognize(in: strokes, learningStore: store, bypassCache: true)
+            cleanBaseCER += HandwritingBenchmarkSupport.characterErrorRate(hypothesis: baseText, reference: sample)
+            cleanHybridCER += HandwritingBenchmarkSupport.characterErrorRate(hypothesis: hyb.text, reference: sample)
+            cleanHybridWER += HandwritingBenchmarkSupport.wordErrorRate(hypothesis: hyb.text, reference: sample)
+        }
+        cleanBaseCER /= Double(cleanCorpus.count)
+        cleanHybridCER /= Double(cleanCorpus.count)
+        cleanHybridWER /= Double(cleanCorpus.count)
+
+        // 2. Messy Slanted Mixed-Script Corpus CER / WER (Baseline vs Hybrid)
+        var messyBaseCER = 0.0, messyBaseWER = 0.0
+        var messyHybridCER = 0.0, messyHybridWER = 0.0
+        for (i, sample) in messyCorpus.enumerated() {
+            let strokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+                sample,
+                profile: .messySlantedArabic(seed: UInt64(400 + i))
+            )
+            let baseText = (try? HandwritingBenchmarkSupport.naiveBaselineRecognize(strokes)) ?? ""
+            let hyb = try await HandwritingReader.recognize(in: strokes, learningStore: store, bypassCache: true)
+            messyBaseCER += HandwritingBenchmarkSupport.characterErrorRate(hypothesis: baseText, reference: sample)
+            messyBaseWER += HandwritingBenchmarkSupport.wordErrorRate(hypothesis: baseText, reference: sample)
+            messyHybridCER += HandwritingBenchmarkSupport.characterErrorRate(hypothesis: hyb.text, reference: sample)
+            messyHybridWER += HandwritingBenchmarkSupport.wordErrorRate(hypothesis: hyb.text, reference: sample)
+        }
+        messyBaseCER /= Double(messyCorpus.count)
+        messyBaseWER /= Double(messyCorpus.count)
+        messyHybridCER /= Double(messyCorpus.count)
+        messyHybridWER /= Double(messyCorpus.count)
+
+        // 3. Latency Benchmarks: Single Word, Short Sentence, Short Paragraph, and Cache Hit
+        var wordLatencies: [Double] = []
+        for (i, w) in ["السلام", "الكحوليات", "Canvas", "ينطق"].enumerated() {
+            let strokes = HandwritingBenchmarkSupport.synthesizeHandwriting(w, profile: .cleanArabic(seed: UInt64(700 + i)))
+            let res = try await HandwritingReader.recognize(in: strokes, learningStore: store, bypassCache: true)
+            wordLatencies.append(res.latencyMs)
+        }
+
+        let sentenceStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "السلام عليكم ورحمة الله",
+            profile: .cleanArabic(seed: 801)
+        )
+        let sentenceRes = try await HandwritingReader.recognize(in: sentenceStrokes, learningStore: store, bypassCache: true)
+
+        let paragraphText = "السلام عليكم ورحمة الله\nأن في الكحوليات ينطق مقطع (OH)\nدراسة جدوى المشروع المالي"
+        let paragraphStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            paragraphText,
+            profile: .cleanArabic(seed: 901)
+        )
+        let paragraphRes = try await HandwritingReader.recognize(in: paragraphStrokes, learningStore: store, bypassCache: true)
+
+        // Warm shared cache then measure cached hit latency
+        _ = try await HandwritingReader.recognize(in: sentenceStrokes, learningStore: .shared, bypassCache: false)
+        let cachedHit = try await HandwritingReader.recognize(in: sentenceStrokes, learningStore: .shared, bypassCache: false)
+
+        let memAfterMB = Self.memory()
+        let avgWordMs = wordLatencies.reduce(0, +) / Double(wordLatencies.count)
+        let maxWordMs = wordLatencies.max() ?? 0
+
+        print(String(
+            format: """
+            ================ HTR_EMPIRICAL_BENCHMARK ================
+            CLEAN_CORPUS      | Baseline CER: %.2f%% | Hybrid CER: %.2f%% (Acc: %.2f%%) | Hybrid WER: %.2f%%
+            MESSY_ARABIC      | Baseline CER: %.2f%% (WER: %.2f%%) | Hybrid CER: %.2f%% (Acc: %.2f%%, WER: %.2f%%)
+            LATENCY_WORD      | Avg: %.1f ms | Worst: %.1f ms
+            LATENCY_SENTENCE  | %.1f ms
+            LATENCY_PARAGRAPH | %.1f ms
+            LATENCY_CACHE_HIT | %.3f ms (usedCache=%@)
+            MEMORY_FOOTPRINT  | Before: %.1f MB | After: %.1f MB | Delta: %+.1f MB
+            =========================================================
+            """,
+            cleanBaseCER * 100, cleanHybridCER * 100, (1 - cleanHybridCER) * 100, cleanHybridWER * 100,
+            messyBaseCER * 100, messyBaseWER * 100, messyHybridCER * 100, (1 - messyHybridCER) * 100, messyHybridWER * 100,
+            avgWordMs, maxWordMs,
+            sentenceRes.latencyMs,
+            paragraphRes.latencyMs,
+            cachedHit.latencyMs, cachedHit.usedCache ? "true" : "false",
+            memBeforeMB, memAfterMB, memAfterMB - memBeforeMB
+        ))
+
+        XCTAssertTrue(cachedHit.usedCache)
+        XCTAssertLessThan(cachedHit.latencyMs, 5.0)
+        XCTAssertLessThanOrEqual(messyHybridCER, messyBaseCER)
+    }
+
     private func check(
         writing: (stalled: Double, longest: Double),
         erasing: (stalled: Double, longest: Double),

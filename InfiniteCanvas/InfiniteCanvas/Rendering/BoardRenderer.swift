@@ -333,7 +333,12 @@ enum BoardRenderer {
     private static func drawText(_ element: BoardElement, in context: CGContext, options: RenderOptions) {
         guard !element.text.isEmpty else { return }
         let color = resolved(element.style.stroke, isDark: options.isDark)
-        let attributes = TextLayout.attributes(for: element.text, fontSize: element.style.fontSize, color: color)
+        let attributes = TextLayout.attributes(
+            for: element.text,
+            fontSize: element.style.fontSize,
+            color: color,
+            fontStyle: element.style.fontStyle
+        )
         let string = NSAttributedString(string: element.text, attributes: attributes)
         UIGraphicsPushContext(context)
         string.draw(
@@ -394,7 +399,12 @@ enum BoardRenderer {
 
         guard !element.text.isEmpty else { return }
         let inkColor = options.isDark ? UIColor(hex: 0xF4F4F6) : element.style.stroke.uiColor
-        let attrs = TextLayout.attributes(for: element.text, fontSize: element.style.fontSize, color: inkColor)
+        let attrs = TextLayout.attributes(
+            for: element.text,
+            fontSize: element.style.fontSize,
+            color: inkColor,
+            fontStyle: element.style.fontStyle
+        )
         let inset = rect.insetBy(dx: 16, dy: 14)
         guard inset.width > 4, inset.height > 4 else { return }
         UIGraphicsPushContext(context)

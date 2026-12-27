@@ -101,6 +101,7 @@ final class CanvasEngine {
 
     var selection: Set<UUID> = []
     var editingTextID: UUID?
+    var activeConversionSession: HandwritingConversionSession?
     var viewportSize: CGSize = .zero
     /// Study Tape IDs currently peeled back so the student can verify answers underneath.
     var revealedTapeIDs: Set<UUID> = [] {
@@ -684,6 +685,7 @@ final class CanvasEngine {
     func setTool(_ tool: BoardTool) {
         if editingTextID != nil { commitTextEditing() }
         if gestureSnapshot != nil { commitGestureEdit() }
+        if activeConversionSession != nil { activeConversionSession = nil }
         activeTool = tool
         if tool != .selection {
             selection = []
@@ -953,7 +955,7 @@ final class CanvasEngine {
         if updated.kind == .text {
             updated.frame = CGRect(
                 origin: updated.frame.origin,
-                size: TextLayout.size(of: newText, fontSize: updated.style.fontSize)
+                size: TextLayout.size(of: newText, fontSize: updated.style.fontSize, fontStyle: updated.style.fontStyle)
             )
         }
         elements[index] = updated
@@ -974,7 +976,11 @@ final class CanvasEngine {
                 if solved != current.text {
                     elements[index].text = solved
                     if current.kind == .text {
-                        elements[index].frame.size = TextLayout.size(of: solved, fontSize: current.style.fontSize)
+                        elements[index].frame.size = TextLayout.size(
+                            of: solved,
+                            fontSize: current.style.fontSize,
+                            fontStyle: current.style.fontStyle
+                        )
                     }
                 }
             }
@@ -999,7 +1005,11 @@ final class CanvasEngine {
                 perform {
                     elements[idx].text = solved
                     if elements[idx].kind == .text {
-                        elements[idx].frame.size = TextLayout.size(of: solved, fontSize: elements[idx].style.fontSize)
+                        elements[idx].frame.size = TextLayout.size(
+                            of: solved,
+                            fontSize: elements[idx].style.fontSize,
+                            fontStyle: elements[idx].style.fontSize
+                        )
                     }
                 }
                 return solved
@@ -1043,7 +1053,7 @@ final class CanvasEngine {
             if let ink = sources.first(where: \.isPenStroke) { style.stroke = ink.style.stroke }
         }
 
-        let size = TextLayout.size(of: trimmed, fontSize: style.fontSize)
+        let size = TextLayout.size(of: trimmed, fontSize: style.fontSize, fontStyle: style.fontStyle)
         let origin: CGPoint
         if let box = CanvasGeometry.boundingBox(of: sources) {
             let x = TextLayout.isRightToLeft(trimmed) ? box.maxX - size.width : box.minX
@@ -1280,12 +1290,254 @@ final class CanvasEngine {
         perform { resize(snapshot, toScale: 1, keepsPenWidth: true) }
     }
 
-    // MARK: Handwriting
+    // MARK: Handwriting & Correction Sessions
 
     func enhanceSelectedHandwriting() {
         let ink = selectedElements.filter { $0.kind == .stroke && !$0.isLocked }
         guard !ink.isEmpty else { return }
         perform { replaceElements(HandwritingEnhancer.enhancedLine(ink)) }
+    }
+
+    /// Opens the non-destructive `Replace` preview card for the currently selected handwritten strokes.
+    func beginReplaceSelectedHandwriting() {
+        if editingTextID != nil { commitTextEditing() }
+        let ink = selectedElements.filter { $0.isPenStroke && !$0.isLocked }
+        guard !ink.isEmpty, let box = CanvasGeometry.boundingBox(of: ink) else { return }
+        let dominantColor = dominantStrokeColor(in: ink)
+        activeConversionSession = HandwritingConversionSession(
+            mode: .replaceSelection(
+                sourceStrokeIDs: Set(ink.map(\.id)),
+                sourceStrokes: ink
+            ),
+            targetWorldBox: box,
+            dominantColor: dominantColor
+        )
+    }
+
+    /// Evaluates a completed freehand lasso circle from the `Correction Tool` and opens the inline correction popover.
+    func beginLassoCorrection(worldPolygon: [CGPoint]) {
+        if editingTextID != nil { commitTextEditing() }
+        let capture = CanvasGeometry.captureCorrectionTarget(inLasso: worldPolygon, elements: elements)
+        switch capture.kind {
+        case .handwriting(let strokes, let fullIDs, let splits):
+            activeConversionSession = HandwritingConversionSession(
+                mode: .lassoHandwriting(
+                    capturedStrokes: strokes,
+                    completelyRemovedIDs: fullIDs,
+                    splitReplacements: splits
+                ),
+                targetWorldBox: capture.targetWorldBox,
+                dominantColor: dominantStrokeColor(in: strokes)
+            )
+        case .digitalText(let elementID, let subrange, let extracted, let isFull):
+            let existing = element(elementID)?.style ?? .text(color: textColor, fontSize: fontSize)
+            activeConversionSession = HandwritingConversionSession(
+                mode: .lassoDigitalText(
+                    elementID: elementID,
+                    subrange: subrange,
+                    extractedText: extracted,
+                    isFullElement: isFull,
+                    existingStyle: existing
+                ),
+                targetWorldBox: capture.targetWorldBox,
+                dominantColor: existing.stroke
+            )
+        case .empty:
+            activeConversionSession = HandwritingConversionSession(
+                mode: .lassoEmpty,
+                targetWorldBox: capture.targetWorldBox,
+                dominantColor: penColor
+            )
+        }
+    }
+
+    func cancelConversionSession() {
+        activeConversionSession = nil
+    }
+
+    /// Commits a confirmed `Replace` or `Correction Tool` edit as a single atomic Undo/Redo step.
+    /// Returns `false` without altering the board if glyph coverage verification fails or the text is empty.
+    @discardableResult
+    func applyConversionSession(
+        _ session: HandwritingConversionSession,
+        confirmedText: String,
+        fontStyle: BoardFontStyle?,
+        recognizedTextForLearning: String = "",
+        learningStore: HandwritingLearningStore = .shared
+    ) -> Bool {
+        let trimmed = confirmedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        if let chosenStyle = fontStyle {
+            let support = BoardFontRegistry.verifyGlyphSupport(for: trimmed, style: chosenStyle)
+            guard support.isFullySupported else {
+                return false
+            }
+        }
+
+        switch session.mode {
+        case .replaceSelection(let sourceIDs, let strokes):
+            learningStore.recordUserFeedback(
+                strokes: strokes,
+                recognizedText: recognizedTextForLearning,
+                confirmedText: trimmed
+            )
+            let newElement = makeFittedTextElement(
+                text: trimmed,
+                targetBox: session.targetWorldBox,
+                color: session.dominantColor,
+                fontStyle: fontStyle,
+                referenceStrokes: strokes
+            )
+            perform {
+                let firstIdx = elements.firstIndex { sourceIDs.contains($0.id) && !$0.isLocked }
+                elements.removeAll { sourceIDs.contains($0.id) && !$0.isLocked }
+                pruneSingleElementGroups()
+                if let insertIdx = firstIdx, insertIdx <= elements.count {
+                    elements.insert(newElement, at: insertIdx)
+                } else {
+                    elements.append(newElement)
+                }
+                selection = [newElement.id]
+            }
+            activeTool = .selection
+            activeConversionSession = nil
+            return true
+
+        case .lassoHandwriting(let strokes, let fullIDs, let splits):
+            learningStore.recordUserFeedback(
+                strokes: strokes,
+                recognizedText: recognizedTextForLearning,
+                confirmedText: trimmed
+            )
+            let newElement = makeFittedTextElement(
+                text: trimmed,
+                targetBox: session.targetWorldBox,
+                color: session.dominantColor,
+                fontStyle: fontStyle,
+                referenceStrokes: strokes
+            )
+            perform {
+                for split in splits.reversed() {
+                    if let idx = elements.firstIndex(where: { $0.id == split.originalID && !$0.isLocked }) {
+                        elements.replaceSubrange(idx...idx, with: split.outsidePieces)
+                    }
+                }
+                elements.removeAll { fullIDs.contains($0.id) && !$0.isLocked }
+                pruneSingleElementGroups()
+                elements.append(newElement)
+            }
+            activeConversionSession = nil
+            return true
+
+        case .lassoDigitalText(let elementID, let subrange, _, let isFullElement, _):
+            guard let index = elements.firstIndex(where: { $0.id == elementID && !$0.isLocked }) else {
+                activeConversionSession = nil
+                return false
+            }
+            let current = elements[index]
+            let updatedText: String
+            if isFullElement {
+                updatedText = trimmed
+            } else {
+                let ns = current.text as NSString
+                if subrange.location >= 0 && subrange.location + subrange.length <= ns.length {
+                    updatedText = ns.replacingCharacters(in: subrange, with: trimmed)
+                } else {
+                    updatedText = trimmed
+                }
+            }
+
+            if let existingFont = current.style.fontStyle {
+                let check = BoardFontRegistry.verifyGlyphSupport(for: updatedText, style: existingFont)
+                if !check.isFullySupported, let explicitFont = fontStyle,
+                   BoardFontRegistry.verifyGlyphSupport(for: updatedText, style: explicitFont).isFullySupported {
+                    // User explicitly chose a compatible font when adding characters unsupported by the old font.
+                } else if !check.isFullySupported {
+                    return false
+                }
+            }
+
+            perform {
+                var updated = elements[index]
+                let oldMaxX = updated.frame.maxX
+                updated.text = updatedText
+                if let explicitFont = fontStyle, explicitFont != updated.style.fontStyle,
+                   let oldFont = updated.style.fontStyle,
+                   !BoardFontRegistry.verifyGlyphSupport(for: updatedText, style: oldFont).isFullySupported {
+                    updated.style.fontStyle = explicitFont
+                }
+                if updated.kind == .text {
+                    let newSize = TextLayout.size(
+                        of: updatedText,
+                        fontSize: updated.style.fontSize,
+                        fontStyle: updated.style.fontStyle
+                    )
+                    updated.frame.size = newSize
+                    if TextLayout.isRightToLeft(updatedText) {
+                        updated.frame.origin.x = oldMaxX - newSize.width
+                    }
+                }
+                elements[index] = updated
+            }
+            activeConversionSession = nil
+            return true
+
+        case .lassoEmpty:
+            let chosen = fontStyle ?? BoardFontStyle.recommended(for: trimmed)
+            guard BoardFontRegistry.verifyGlyphSupport(for: trimmed, style: chosen).isFullySupported else {
+                return false
+            }
+            let newElement = makeFittedTextElement(
+                text: trimmed,
+                targetBox: session.targetWorldBox,
+                color: session.dominantColor,
+                fontStyle: chosen,
+                referenceStrokes: []
+            )
+            perform {
+                elements.append(newElement)
+            }
+            activeConversionSession = nil
+            return true
+        }
+    }
+
+    private func makeFittedTextElement(
+        text: String,
+        targetBox: CGRect,
+        color: RGBAColor,
+        fontStyle: BoardFontStyle?,
+        referenceStrokes: [BoardElement]
+    ) -> BoardElement {
+        let fallback = max(fontSize * (referenceStrokes.isEmpty ? 1 : sizeScale(of: referenceStrokes)), 18)
+        let fittedFontSize = TextLayout.fittedFontSize(
+            for: text,
+            targetBox: targetBox,
+            fontStyle: fontStyle,
+            fallbackSize: fallback
+        )
+        let style = ElementStyle.text(color: color, fontSize: fittedFontSize, fontStyle: fontStyle)
+        let measured = TextLayout.size(of: text, fontSize: fittedFontSize, fontStyle: fontStyle)
+        let isRTL = TextLayout.isRightToLeft(text)
+        let originX = isRTL ? (targetBox.maxX - measured.width) : targetBox.minX
+        let originY = targetBox.midY - measured.height * 0.5
+        return BoardElement(
+            kind: .text,
+            frame: CGRect(origin: CGPoint(x: originX, y: originY), size: measured),
+            style: style,
+            text: text
+        )
+    }
+
+    private func dominantStrokeColor(in strokes: [BoardElement]) -> RGBAColor {
+        guard let first = strokes.first else { return penColor }
+        var weights: [RGBAColor: CGFloat] = [:]
+        for s in strokes {
+            let approxLen = max(s.frame.width + s.frame.height, 8)
+            weights[s.style.stroke, default: 0] += approxLen
+        }
+        return weights.max(by: { $0.value < $1.value })?.key ?? first.style.stroke
     }
 
     // MARK: Style of the selection
@@ -1316,11 +1568,89 @@ final class CanvasEngine {
             for index in elements.indices where ids.contains(elements[index].id) && !elements[index].isLocked {
                 if elements[index].kind == .text {
                     elements[index].style.fontSize = size
-                    elements[index].frame.size = TextLayout.size(of: elements[index].text, fontSize: size)
+                    elements[index].frame.size = TextLayout.size(
+                        of: elements[index].text,
+                        fontSize: size,
+                        fontStyle: elements[index].style.fontStyle
+                    )
                 } else if elements[index].kind == .stickyNote {
                     elements[index].style.fontSize = size
                 }
             }
         }
+    }
+
+    /// Applies an approved `BoardFontStyle` to selected `.text` / `.stickyNote` elements only if all characters are supported.
+    @discardableResult
+    func setSelectionFontStyle(_ fontStyle: BoardFontStyle?) -> FontGlyphSupportResult? {
+        guard !selection.isEmpty else { return nil }
+        let targets = selectedElements.filter { ($0.kind == .text || $0.kind == .stickyNote) && !$0.isLocked }
+        guard !targets.isEmpty else { return nil }
+
+        if let fontStyle {
+            for item in targets {
+                let check = BoardFontRegistry.verifyGlyphSupport(for: item.text, style: fontStyle)
+                if !check.isFullySupported {
+                    return check
+                }
+            }
+        }
+
+        let ids = selection
+        perform {
+            for index in elements.indices where ids.contains(elements[index].id) && !elements[index].isLocked {
+                if elements[index].kind == .text {
+                    let oldMaxX = elements[index].frame.maxX
+                    elements[index].style.fontStyle = fontStyle
+                    let newSize = TextLayout.size(
+                        of: elements[index].text,
+                        fontSize: elements[index].style.fontSize,
+                        fontStyle: fontStyle
+                    )
+                    elements[index].frame.size = newSize
+                    if TextLayout.isRightToLeft(elements[index].text) {
+                        elements[index].frame.origin.x = oldMaxX - newSize.width
+                    }
+                } else if elements[index].kind == .stickyNote {
+                    elements[index].style.fontStyle = fontStyle
+                }
+            }
+        }
+        return nil
+    }
+}
+
+/// Active state for an open `Replace` (Handwriting-to-Text) or `Correction Tool` popover session.
+struct HandwritingConversionSession: Identifiable {
+    enum Mode {
+        case replaceSelection(sourceStrokeIDs: Set<UUID>, sourceStrokes: [BoardElement])
+        case lassoHandwriting(
+            capturedStrokes: [BoardElement],
+            completelyRemovedIDs: Set<UUID>,
+            splitReplacements: [(originalID: UUID, outsidePieces: [BoardElement])]
+        )
+        case lassoDigitalText(
+            elementID: UUID,
+            subrange: NSRange,
+            extractedText: String,
+            isFullElement: Bool,
+            existingStyle: ElementStyle
+        )
+        case lassoEmpty
+    }
+
+    let id = UUID()
+    let mode: Mode
+    let targetWorldBox: CGRect
+    let dominantColor: RGBAColor
+
+    var isReplaceSelectionMode: Bool {
+        if case .replaceSelection = mode { return true }
+        return false
+    }
+
+    var isDigitalTextCorrection: Bool {
+        if case .lassoDigitalText = mode { return true }
+        return false
     }
 }

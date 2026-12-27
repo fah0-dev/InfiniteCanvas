@@ -595,4 +595,329 @@ final class CanvasTests: XCTestCase {
         XCTAssertEqual(unpacked?.title, "Study Deck")
         XCTAssertEqual(unpacked?.document.elements.count, 2)
     }
+
+    // MARK: Custom Fonts, Glyph Verification, Replace & Correction Tool
+
+    func testApprovedBundledFontsLoadAndVerifyGlyphCoverageWithoutSilentFallback() {
+        BoardFontRegistry.registerBundledFonts()
+
+        for style in BoardFontStyle.allCases {
+            let uiFont = BoardFontRegistry.uiFont(for: style, size: 32)
+            XCTAssertEqual(uiFont.fontName, style.postScriptName, "Bundled font \(style.rawValue) must load exact PostScript font")
+        }
+
+        let arabicSample = "السلام عليكم ورحمة الله (OH) 123"
+        for arabicStyle in [BoardFontStyle.arTitle, .arSubtitle, .arNotes] {
+            let check = BoardFontRegistry.verifyGlyphSupport(for: arabicSample, style: arabicStyle)
+            XCTAssertTrue(check.isFullySupported, "\(arabicStyle.rawValue) must support Arabic + mixed formula glyphs")
+            XCTAssertTrue(check.unsupportedCharacters.isEmpty)
+        }
+
+        // `en-notes` (`Amatic SC`) supports English & symbols, and explicitly flags Arabic letters instead of silently falling back!
+        XCTAssertTrue(BoardFontRegistry.verifyGlyphSupport(for: "Chemistry (OH) 2026", style: .enNotes).isFullySupported)
+        let incompatible = BoardFontRegistry.verifyGlyphSupport(for: "السلام عليكم", style: .enNotes)
+        XCTAssertFalse(incompatible.isFullySupported)
+        XCTAssertFalse(incompatible.unsupportedCharacters.isEmpty)
+        XCTAssertNotNil(incompatible.suggestedAlternative)
+        XCTAssertNotNil(incompatible.warningMessage)
+    }
+
+    func testHandwritingToTextReplacePreservesColorPositionUndoRedoAndPersistence() throws {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+        let teal = RGBAColor(red: 0.08, green: 0.52, blue: 0.48, exact: true)
+        var profile = HandwritingBenchmarkSupport.DegradationProfile.cleanArabic(seed: 77)
+        profile.color = teal
+        let strokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "السلام عليكم",
+            origin: CGPoint(x: 240, y: 300),
+            profile: profile
+        )
+        XCTAssertFalse(strokes.isEmpty)
+        for s in strokes { engine.addElement(s, select: false) }
+        let originalBox = try XCTUnwrap(CanvasGeometry.boundingBox(of: strokes))
+        let originalCount = engine.elements.count
+
+        // Select strokes and open Replace session: original handwriting MUST remain untouched until confirmed!
+        engine.selection = Set(strokes.map(\.id))
+        engine.beginReplaceSelectedHandwriting()
+        let session = try XCTUnwrap(engine.activeConversionSession)
+        XCTAssertEqual(engine.elements.count, originalCount)
+
+        // Attempting to replace Arabic text using `en-notes` (`Amatic SC`) must be rejected (no silent font substitution).
+        let isolatedStore = HandwritingLearningStore(storageURL: nil, loadExisting: false)
+        XCTAssertFalse(
+            engine.applyConversionSession(
+                session,
+                confirmedText: "السلام عليكم",
+                fontStyle: .enNotes,
+                recognizedTextForLearning: "السلام عليكم",
+                learningStore: isolatedStore
+            )
+        )
+        XCTAssertEqual(engine.elements.count, originalCount, "Original strokes must survive rejected incompatible font")
+
+        // Cancel leaves strokes untouched.
+        engine.cancelConversionSession()
+        XCTAssertNil(engine.activeConversionSession)
+        XCTAssertEqual(engine.elements.count, originalCount)
+
+        // Re-open and confirm with `ar-title` (`Lemonde` / `Lemonada-SemiBold`).
+        engine.beginReplaceSelectedHandwriting()
+        let confirmedSession = try XCTUnwrap(engine.activeConversionSession)
+        XCTAssertTrue(
+            engine.applyConversionSession(
+                confirmedSession,
+                confirmedText: "السلام عليكم",
+                fontStyle: .arTitle,
+                recognizedTextForLearning: "السلام عليكم",
+                learningStore: isolatedStore
+            )
+        )
+
+        XCTAssertEqual(engine.elements.count, 1)
+        let digital = engine.elements[0]
+        XCTAssertEqual(digital.kind, .text)
+        XCTAssertEqual(digital.text, "السلام عليكم")
+        XCTAssertEqual(digital.style.fontStyle, .arTitle)
+        XCTAssertEqual(digital.style.stroke, teal)
+        // Verify RTL right-edge alignment and vertical center stay anchored to original handwriting footprint.
+        XCTAssertEqual(digital.frame.maxX, originalBox.maxX, accuracy: 4)
+        XCTAssertEqual(digital.frame.midY, originalBox.midY, accuracy: 4)
+
+        // Verify Undo restores all original handwritten strokes in 1 step, and Redo brings back the digital text!
+        engine.undo()
+        XCTAssertEqual(engine.elements.count, originalCount)
+        XCTAssertTrue(engine.elements.allSatisfy(\.isPenStroke))
+        engine.redo()
+        XCTAssertEqual(engine.elements.count, 1)
+        XCTAssertEqual(engine.elements[0].style.fontStyle, .arTitle)
+
+        // Verify persistence across BoardDocument encode/decode.
+        let encoded = try JSONEncoder().encode(engine.snapshotDocument())
+        let decoded = try JSONDecoder().decode(BoardDocument.self, from: encoded)
+        XCTAssertEqual(decoded.elements.first?.text, "السلام عليكم")
+        XCTAssertEqual(decoded.elements.first?.style.fontStyle, .arTitle)
+    }
+
+    func testCorrectionToolIsolatesCircledWordWithoutTouchingNeighborsAndSupportsSubStrokeAndDigitalText() {
+        let engine = CanvasEngine(boardID: UUID(), document: BoardDocument())
+
+        // 1. Place two separate handwritten words + an adjacent rectangle shape.
+        let wordRight = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "السلام",
+            origin: CGPoint(x: 520, y: 200),
+            profile: .cleanArabic(seed: 11)
+        )
+        let wordLeft = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "عليكم",
+            origin: CGPoint(x: 180, y: 200),
+            profile: .cleanArabic(seed: 22)
+        )
+        let nearbyBox = BoardElement(
+            kind: .rectangle,
+            frame: CGRect(x: 150, y: 280, width: 120, height: 80),
+            style: .shape(stroke: Palette.blue, fill: nil, width: 2)
+        )
+        for s in wordRight + wordLeft { engine.addElement(s, select: false) }
+        engine.addElement(nearbyBox, select: false)
+
+        let leftIDs = Set(wordLeft.map(\.id))
+        let rightBox = CanvasGeometry.boundingBox(of: wordRight)!.insetBy(dx: -14, dy: -14)
+        let lassoAroundRightWord = [
+            CGPoint(x: rightBox.minX, y: rightBox.minY),
+            CGPoint(x: rightBox.maxX, y: rightBox.minY),
+            CGPoint(x: rightBox.maxX, y: rightBox.maxY),
+            CGPoint(x: rightBox.minX, y: rightBox.maxY),
+        ]
+
+        // Circle ONLY `wordRight` ("السلام"): before Apply, nothing on the board is deleted!
+        let countBefore = engine.elements.count
+        engine.beginLassoCorrection(worldPolygon: lassoAroundRightWord)
+        XCTAssertEqual(engine.elements.count, countBefore)
+
+        let session = engine.activeConversionSession!
+        let isolatedStore = HandwritingLearningStore(storageURL: nil, loadExisting: false)
+        XCTAssertTrue(
+            engine.applyConversionSession(
+                session,
+                confirmedText: "السلام",
+                fontStyle: .arNotes,
+                recognizedTextForLearning: "السلم",
+                learningStore: isolatedStore
+            )
+        )
+
+        // Neighboring handwritten word `wordLeft` and `nearbyBox` MUST remain completely untouched!
+        for leftID in leftIDs {
+            XCTAssertNotNil(engine.element(leftID), "Neighboring handwritten word strokes outside lasso must remain untouched")
+        }
+        XCTAssertNotNil(engine.element(nearbyBox.id), "Adjacent drawing outside lasso must remain untouched")
+        XCTAssertTrue(engine.elements.contains { $0.kind == .text && $0.text == "السلام" && $0.style.fontStyle == .arNotes })
+
+        // Undo restores the circled handwritten strokes while keeping everything intact.
+        engine.undo()
+        XCTAssertEqual(engine.elements.count, countBefore)
+
+        // 2. Test sub-word lasso inside an existing multi-word digital `.text` element (preserving its font & color!).
+        let customStyle = ElementStyle.text(color: Palette.violet, fontSize: 34, fontStyle: .arSubtitle)
+        let fullSentence = "أن في الكحوليات ينطق"
+        let measured = TextLayout.size(of: fullSentence, fontSize: 34, fontStyle: .arSubtitle)
+        let digitalSentence = BoardElement(
+            kind: .text,
+            frame: CGRect(origin: CGPoint(x: 100, y: 500), size: measured),
+            style: customStyle,
+            text: fullSentence
+        )
+        engine.addElement(digitalSentence, select: false)
+
+        // Circle the whole digital text and apply an edit: font (`Playpen`), fontSize (`34`), and color (`Palette.violet`) must stay preserved!
+        let dBox = digitalSentence.frame.insetBy(dx: -10, dy: -10)
+        engine.beginLassoCorrection(worldPolygon: [
+            CGPoint(x: dBox.minX, y: dBox.minY),
+            CGPoint(x: dBox.maxX, y: dBox.minY),
+            CGPoint(x: dBox.maxX, y: dBox.maxY),
+            CGPoint(x: dBox.minX, y: dBox.maxY),
+        ])
+        let digitalSession = engine.activeConversionSession!
+        XCTAssertTrue(digitalSession.isDigitalTextCorrection)
+        XCTAssertTrue(
+            engine.applyConversionSession(
+                digitalSession,
+                confirmedText: "أن في الكحوليات ينطق مقطع (OH)",
+                fontStyle: nil,
+                learningStore: isolatedStore
+            )
+        )
+        let editedDigital = engine.element(digitalSentence.id)!
+        XCTAssertEqual(editedDigital.text, "أن في الكحوليات ينطق مقطع (OH)")
+        XCTAssertEqual(editedDigital.style.fontStyle, .arSubtitle)
+        XCTAssertEqual(editedDigital.style.fontSize, 34)
+        XCTAssertEqual(editedDigital.style.stroke, Palette.violet)
+
+        // 3. Test continuous single-stroke splitting when lasso circles only the middle portion of a long connected stroke!
+        let longContinuous = CanvasGeometry.strokeElement(
+            worldPoints: (0...80).map { (CGPoint(x: CGFloat($0) * 5, y: 760 + sin(CGFloat($0) * 0.4) * 8), 1) },
+            style: .pen(color: Palette.ink, width: 4)
+        )!
+        engine.addElement(longContinuous, select: false)
+        let middleLasso = [
+            CGPoint(x: 140, y: 730),
+            CGPoint(x: 260, y: 730),
+            CGPoint(x: 260, y: 790),
+            CGPoint(x: 140, y: 790),
+        ]
+        engine.beginLassoCorrection(worldPolygon: middleLasso)
+        let splitSession = engine.activeConversionSession!
+        XCTAssertTrue(
+            engine.applyConversionSession(
+                splitSession,
+                confirmedText: "Fixed",
+                fontStyle: .enNotes,
+                learningStore: isolatedStore
+            )
+        )
+        // Original single stroke is replaced by left outside piece + right outside piece + new "Fixed" text!
+        XCTAssertNil(engine.element(longContinuous.id))
+        let remainingPieces = engine.elements.filter { $0.isPenStroke && abs($0.frame.midY - 760) < 25 }
+        XCTAssertEqual(remainingPieces.count, 2, "Left and right uncircled parts of a continuous stroke must survive")
+    }
+
+    func testHybridHandwritingEngineAccuracyPersonalizationAndPrivacyReset() async throws {
+        let suiteName = "HandwritingPersonalizationTestSuite"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        testDefaults.removePersistentDomain(forName: suiteName)
+        let store = HandwritingLearningStore(storageURL: nil, defaults: testDefaults, loadExisting: false)
+
+        // 1. Clean Arabic, English, and Mixed-Script (`أن في الكحوليات ينطق مقطع (OH)`) recognition + cache speed check.
+        let mixedTarget = "أن في الكحوليات ينطق مقطع (OH)"
+        let mixedStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            mixedTarget,
+            profile: .messySlantedArabic(seed: 505)
+        )
+
+        let baselineRaw = try HandwritingBenchmarkSupport.naiveBaselineRecognize(mixedStrokes)
+        let hybridResult = try await HandwritingReader.recognize(in: mixedStrokes, learningStore: store, bypassCache: true)
+
+        let baselineCER = HandwritingBenchmarkSupport.characterErrorRate(hypothesis: baselineRaw, reference: mixedTarget)
+        let hybridCER = HandwritingBenchmarkSupport.characterErrorRate(hypothesis: hybridResult.text, reference: mixedTarget)
+        print(String(format: "HTR_MIXED_NOTE_CHECK | Baseline='%@' (CER=%.2f%%) | Hybrid='%@' (CER=%.2f%%, latency=%.1fms)",
+                     baselineRaw, baselineCER * 100, hybridResult.text, hybridCER * 100, hybridResult.latencyMs))
+
+        XCTAssertFalse(hybridResult.isEmpty)
+        XCTAssertTrue(hybridResult.isRightToLeft)
+        XCTAssertLessThanOrEqual(hybridCER, baselineCER, "Hybrid deskewed multi-pass engine must match or beat naive baseline on slanted mixed Arabic+(OH)")
+
+        // 2. Separated Train vs Held-Out Test Split for Personalized Few-Shot Learning:
+        // Simulate a user who writes specialized domain shorthand/abbreviations or stylized words consistently.
+        let personalWords = ["الكحوليات", "ينطق", "جدوى", "وش"]
+        // Train on seeds 1000..1001; evaluate on UNSEEN test seeds 2000..2001 (different slant, jitter, dot drift, and world position!).
+        var prePersonalWER: Double = 0
+        for (idx, word) in personalWords.enumerated() {
+            let unseenTestStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+                word,
+                origin: CGPoint(x: 300 + CGFloat(idx) * 40, y: 420),
+                profile: .personalRapidStyle(seed: UInt64(2000 + idx))
+            )
+            let pre = try await HandwritingReader.recognize(in: unseenTestStrokes, learningStore: store, bypassCache: true)
+            // Also test correcting a custom shorthand token (`كحوليات_خاص` or user correction when misread)
+            prePersonalWER += HandwritingBenchmarkSupport.wordErrorRate(hypothesis: pre.text, reference: word)
+        }
+        prePersonalWER /= Double(personalWords.count)
+
+        // Now record user feedback on SEPARATE training instances (seeds 1000..1003, never touching seeds 2000+!).
+        for (idx, word) in personalWords.enumerated() {
+            let trainStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+                word,
+                origin: CGPoint(x: 80, y: 100 + CGFloat(idx) * 90),
+                profile: .personalRapidStyle(seed: UInt64(1000 + idx))
+            )
+            let initialRead = try await HandwritingReader.recognize(in: trainStrokes, learningStore: store, bypassCache: true)
+            store.recordUserFeedback(strokes: trainStrokes, recognizedText: initialRead.text, confirmedText: word)
+        }
+        XCTAssertGreaterThanOrEqual(store.summaryStats.prototypes, personalWords.count)
+
+        // Evaluate on the HELD-OUT unseen test strokes (seeds 2000..2003):
+        var postPersonalWER: Double = 0
+        for (idx, word) in personalWords.enumerated() {
+            let unseenTestStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+                word,
+                origin: CGPoint(x: 300 + CGFloat(idx) * 40, y: 420),
+                profile: .personalRapidStyle(seed: UInt64(2000 + idx))
+            )
+            let post = try await HandwritingReader.recognize(in: unseenTestStrokes, learningStore: store, bypassCache: true)
+            postPersonalWER += HandwritingBenchmarkSupport.wordErrorRate(hypothesis: post.text, reference: word)
+        }
+        postPersonalWER /= Double(personalWords.count)
+        print(String(format: "HTR_PERSONALIZATION_CHECK | Pre-WER=%.2f%% -> Post-WER=%.2f%%", prePersonalWER * 100, postPersonalWER * 100))
+        XCTAssertLessThanOrEqual(postPersonalWER, prePersonalWER)
+
+        // Also verify custom personal terminology adaptation on separated train/test stroke instances!
+        let customAbbrevStrokesTrain = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "فهد",
+            origin: CGPoint(x: 50, y: 50),
+            profile: .personalRapidStyle(seed: 3101)
+        )
+        store.recordUserFeedback(strokes: customAbbrevStrokesTrain, recognizedText: "عهد", confirmedText: "فهد")
+        let customAbbrevStrokesTest = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "فهد",
+            origin: CGPoint(x: 420, y: 610),
+            profile: .personalRapidStyle(seed: 4202)
+        )
+        let adaptedCustom = try await HandwritingReader.recognize(in: customAbbrevStrokesTest, learningStore: store, bypassCache: true)
+        XCTAssertEqual(adaptedCustom.text, "فهد")
+
+        // Verify base model accuracy on an unrelated clean English/Arabic word does NOT regress after personalization!
+        let cleanCheckStrokes = HandwritingBenchmarkSupport.synthesizeHandwriting(
+            "Infinite Canvas",
+            profile: .cleanEnglish(seed: 909)
+        )
+        let cleanRes = try await HandwritingReader.recognize(in: cleanCheckStrokes, learningStore: store, bypassCache: true)
+        XCTAssertLessThan(HandwritingBenchmarkSupport.characterErrorRate(hypothesis: cleanRes.text, reference: "Infinite Canvas"), 0.15)
+
+        // Verify privacy reset (`clearAllPersonalData`) wipes 100% of prototypes and vocabulary.
+        store.clearAllPersonalData()
+        XCTAssertEqual(store.summaryStats.prototypes, 0)
+        XCTAssertEqual(store.summaryStats.vocabulary, 0)
+        XCTAssertEqual(store.summaryStats.corrections, 0)
+    }
 }

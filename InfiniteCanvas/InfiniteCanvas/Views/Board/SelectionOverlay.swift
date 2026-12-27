@@ -9,13 +9,14 @@ final class SelectionOverlay: UIView {
     private let rotateLine = CAShapeLayer()
     private let handles = CAShapeLayer()
     private let rotateDot = CAShapeLayer()
+    private let correctionLasso = CAShapeLayer()
     private var isClear = true
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
-        for shape in [marquee, outlines, groupBox, rotateLine, handles, rotateDot] {
+        for shape in [marquee, outlines, groupBox, rotateLine, handles, rotateDot, correctionLasso] {
             shape.fillColor = nil
             layer.addSublayer(shape)
         }
@@ -25,6 +26,10 @@ final class SelectionOverlay: UIView {
         rotateLine.lineWidth = 1
         handles.lineWidth = 1.5
         handles.fillColor = UIColor.white.cgColor
+        correctionLasso.lineWidth = 2.2
+        correctionLasso.lineDashPattern = [7, 5]
+        correctionLasso.lineCap = .round
+        correctionLasso.lineJoin = .round
     }
 
     @available(*, unavailable)
@@ -32,13 +37,19 @@ final class SelectionOverlay: UIView {
         fatalError("init(coder:) is not supported")
     }
 
-    func update(selected: [BoardElement], marqueeWorld: CGRect?, camera: Camera, isDark: Bool) {
-        if selected.isEmpty, marqueeWorld == nil {
+    func update(
+        selected: [BoardElement],
+        marqueeWorld: CGRect?,
+        lassoScreenPoints: [CGPoint] = [],
+        camera: Camera,
+        isDark: Bool
+    ) {
+        if selected.isEmpty, marqueeWorld == nil, lassoScreenPoints.isEmpty {
             guard !isClear else { return }
             isClear = true
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for shape in [marquee, outlines, groupBox, rotateLine, handles, rotateDot] { shape.path = nil }
+            for shape in [marquee, outlines, groupBox, rotateLine, handles, rotateDot, correctionLasso] { shape.path = nil }
             CATransaction.commit()
             return
         }
@@ -52,6 +63,20 @@ final class SelectionOverlay: UIView {
         marquee.path = marqueeWorld.map { CGPath(rect: camera.screenRect(for: $0), transform: nil) }
         marquee.fillColor = color.withAlphaComponent(0.12).cgColor
         marquee.strokeColor = color.cgColor
+
+        if lassoScreenPoints.count >= 2 {
+            let lassoPath = CGMutablePath()
+            lassoPath.move(to: lassoScreenPoints[0])
+            for pt in lassoScreenPoints.dropFirst() {
+                lassoPath.addLine(to: pt)
+            }
+            lassoPath.closeSubpath()
+            correctionLasso.path = lassoPath
+            correctionLasso.strokeColor = color.cgColor
+            correctionLasso.fillColor = color.withAlphaComponent(0.10).cgColor
+        } else {
+            correctionLasso.path = nil
+        }
 
         guard let positions = CanvasGeometry.handlePositions(for: selected, camera: camera) else {
             for shape in [outlines, groupBox, rotateLine, handles, rotateDot] { shape.path = nil }
